@@ -242,12 +242,12 @@ async def run_trade_review(
             ExecutedTrade.id == trade_id,
             ExecutedTrade.user_id == user_id,
             ExecutedTrade.paper_account_id.is_not(None),
-            ExecutedTrade.status == "filled",
+            ExecutedTrade.status == "paper_filled",
         )
         .with_for_update()
     )
     if trade is None:
-        raise ValueError(f"Filled paper trade {trade_id} not found")
+        raise ValueError(f"Paper trade {trade_id} not found")
     existing = await session.scalar(
         select(PostTradeReview)
         .where(PostTradeReview.trade_id == trade.id)
@@ -283,7 +283,7 @@ async def run_recent_trade_reviews(
                 .where(
                     ExecutedTrade.user_id == user_id,
                     ExecutedTrade.paper_account_id.is_not(None),
-                    ExecutedTrade.status == "filled",
+                    ExecutedTrade.status == "paper_filled",
                     ExecutedTrade.executed_at >= start.replace(tzinfo=None),
                     ExecutedTrade.executed_at <= utc(now).replace(tzinfo=None),
                 )
@@ -330,7 +330,7 @@ async def run_recent_trade_reviews(
                 ExecutedTrade.id == trade.id,
                 ExecutedTrade.user_id == user_id,
                 ExecutedTrade.paper_account_id.is_not(None),
-                ExecutedTrade.status == "filled",
+                ExecutedTrade.status == "paper_filled",
             )
             .with_for_update()
         )

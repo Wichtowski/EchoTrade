@@ -148,6 +148,7 @@ async def test_post_trade_review_records_horizons_once(database, monkeypatch):
     async with factory() as session:
         await execute_approved_paper_trade(session, proposal_id, user_id=user_id)
         trade = await session.scalar(select(ExecutedTrade))
+        assert trade.status == "paper_filled"
         trade.executed_at = datetime(2026, 9, 1, 16, 0)
         await session.commit()
 

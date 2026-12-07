@@ -39,7 +39,7 @@ async def list_post_trade_reviews(
         .where(
             ExecutedTrade.user_id == user_id,
             ExecutedTrade.paper_account_id.is_not(None),
-            ExecutedTrade.status == "filled",
+            ExecutedTrade.status == "paper_filled",
         )
         .order_by(ExecutedTrade.executed_at.desc())
         .limit(100)
