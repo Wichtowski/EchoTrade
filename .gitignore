@@ -26,6 +26,6 @@ infra/mailserver/docker-data/dms/config/*.db
 *.archive
 *.md
 !README.md
-!docs/*.md
+!docs/roadmap.md
 
 .ssh/
