@@ -2,39 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import re
+from datetime import datetime
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.services.auth import request_user_id_dependency
-from core.services.browser_capture import (
-    CNBC_CAPTURE_TIME_RANGES,
-    build_capture_payload,
-    create_saved_query,
-    delete_saved_query,
-    get_capture_availability,
-    get_capture_status,
-    get_capture_statuses,
-    get_latest_capture_document,
-    list_saved_queries,
-)
-from core.services.market_data import (
-    build_weekly_checkpoint_bar,
-    build_market_quote,
-    fetch_frankfurter_rate,
-    fetch_yahoo_quotes,
-    fetch_yahoo_quote,
-    fetch_yahoo_weekly_bars,
-    resolve_history_start,
-    upsert_history_bars,
-)
-from core.services.quote_refresh import (
-    build_quote_refresh_payload,
-    get_quote_refresh_status,
-)
 from libdb.models import MarketHistoryBar, MarketQuote, Position
 from libdb.session import get_session
 from libshared.schemas import (
@@ -50,8 +22,38 @@ from libshared.schemas import (
     SavedQueryKind,
     SavedQueryOut,
 )
-from core.services.jobs import enqueue
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from core.routers.trading_dependencies import OwnerIdDependency
+from core.services.auth import request_user_id_dependency
+from core.services.browser_capture import (
+    CNBC_CAPTURE_TIME_RANGES,
+    build_capture_payload,
+    create_saved_query,
+    delete_saved_query,
+    get_capture_availability,
+    get_capture_statuses,
+    get_latest_capture_document,
+    list_saved_queries,
+)
+from core.services.jobs import enqueue
+from core.services.market_data import (
+    build_market_quote,
+    build_weekly_checkpoint_bar,
+    fetch_frankfurter_rate,
+    fetch_yahoo_news,
+    fetch_yahoo_quote,
+    fetch_yahoo_quotes,
+    fetch_yahoo_weekly_bars,
+    resolve_history_start,
+    summarize_sector_positions,
+    upsert_history_bars,
+)
+from core.services.quote_refresh import (
+    build_quote_refresh_payload,
+    get_quote_refresh_status,
+)
 
 router = APIRouter()
 
@@ -134,14 +136,58 @@ async def get_refresh_held_quotes_status(user_id=Depends(request_user_id_depende
 @router.get("/news")
 async def get_news(symbol: str = "") -> dict[str, object]:
     """Fetch news for a symbol."""
-    # TODO: implement news fetching (Yahoo, RSS)
-    return {"symbol": symbol, "articles": []}
+    normalized_symbol = symbol.strip().upper()
+    if not normalized_symbol:
+        raise HTTPException(status_code=400, detail="Symbol is required")
+    try:
+        articles = await fetch_yahoo_news(normalized_symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to fetch Yahoo news for {normalized_symbol}",
+        ) from exc
+    return {
+        "symbol": normalized_symbol,
+        "articles": articles,
+        "provider": "yahoo_rss",
+    }
 
 
 @router.get("/sector-summary")
-async def sector_summary() -> dict[str, object]:
-    # TODO: implement sector summary
-    return {"sectors": {}}
+async def sector_summary(
+    session: AsyncSession = Depends(get_session),
+    user_id: UUID = Depends(request_user_id_dependency),
+) -> dict[str, object]:
+    positions = list(
+        (
+            await session.scalars(
+                select(Position).where(Position.user_id == user_id)
+            )
+        ).all()
+    )
+    if not positions:
+        return {"sectors": {}}
+    quotes = list(
+        (
+            await session.scalars(
+                select(MarketQuote)
+                .where(MarketQuote.symbol.in_({position.ticker for position in positions}))
+                .order_by(MarketQuote.received_at.desc())
+            )
+        ).all()
+    )
+    latest_quotes: dict[str, MarketQuote] = {}
+    for quote in quotes:
+        latest_quotes.setdefault(quote.symbol, quote)
+    return {
+        "sectors": summarize_sector_positions(positions, latest_quotes),
+        "priced_as_of": max(
+            (quote.received_at for quote in latest_quotes.values()),
+            default=None,
+        ),
+    }
 
 
 @router.get("/fx")
@@ -281,7 +327,7 @@ async def capture_weekly_history(
             fetched_bars = await fetch_yahoo_weekly_bars(normalized_symbol, started_at=started_at)
         except HTTPException:
             raise
-        except Exception as exc:
+        except Exception:
             checkpoint_quote = await fetch_yahoo_quote(normalized_symbol)
             fetched_bars = [build_weekly_checkpoint_bar(checkpoint_quote)]
             warnings.append(

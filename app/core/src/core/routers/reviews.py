@@ -3,6 +3,15 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from libdb.models import ExecutedTrade, OpportunityScan, PostTradeReview, WeeklyReview
+from libdb.session import get_session
+from libshared.schemas import (
+    OpportunityScanOut,
+    OpportunityScanRunRequest,
+    PostTradeReviewOut,
+    WeeklyReviewOut,
+    WeeklyReviewRunRequest,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,19 +19,54 @@ from core.services.auth import request_user_id_dependency
 from core.services.review import (
     create_opportunity_scan,
     create_weekly_review,
+    run_trade_review,
     serialize_opportunity_scan,
+    serialize_post_trade_review,
     serialize_weekly_review,
-)
-from libdb.models import OpportunityScan, WeeklyReview
-from libdb.session import get_session
-from libshared.schemas import (
-    OpportunityScanOut,
-    OpportunityScanRunRequest,
-    WeeklyReviewOut,
-    WeeklyReviewRunRequest,
 )
 
 router = APIRouter()
+
+
+@router.get("/trades", response_model=list[PostTradeReviewOut])
+async def list_post_trade_reviews(
+    session: AsyncSession = Depends(get_session),
+    user_id: UUID = Depends(request_user_id_dependency),
+) -> list[PostTradeReviewOut]:
+    result = await session.execute(
+        select(PostTradeReview, ExecutedTrade)
+        .join(ExecutedTrade, ExecutedTrade.id == PostTradeReview.trade_id)
+        .where(
+            ExecutedTrade.user_id == user_id,
+            ExecutedTrade.paper_account_id.is_not(None),
+            ExecutedTrade.status == "filled",
+        )
+        .order_by(ExecutedTrade.executed_at.desc())
+        .limit(100)
+    )
+    return [
+        serialize_post_trade_review(review, trade)
+        for review, trade in result.all()
+    ]
+
+
+@router.post(
+    "/trades/{trade_id}/run",
+    response_model=PostTradeReviewOut,
+)
+async def create_post_trade_review(
+    trade_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    user_id: UUID = Depends(request_user_id_dependency),
+) -> PostTradeReviewOut:
+    try:
+        review = await run_trade_review(session, trade_id, user_id=user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    trade = await session.get(ExecutedTrade, trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="Filled paper trade not found")
+    return serialize_post_trade_review(review, trade)
 
 
 @router.get("/weekly", response_model=list[WeeklyReviewOut])

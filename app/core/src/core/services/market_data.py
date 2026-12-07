@@ -3,18 +3,133 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from typing import TypedDict
+from urllib.parse import urlparse
 
 import httpx
+from libdb.models import ManualTrade, MarketHistoryBar, MarketQuote, Position
+from libshared.schemas import MarketHistoryBarOut, MarketQuoteIngest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from libdb.models import ManualTrade, MarketHistoryBar, MarketQuote, Position
-from libshared.schemas import MarketHistoryBarOut, MarketQuoteIngest
-
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+YAHOO_NEWS_RSS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline"
 FRANKFURTER_RATE_URL = "https://api.frankfurter.dev/v2/rate/{base}/{quote}"
+
+
+class _SectorSummary(TypedDict):
+    position_count: int
+    tickers: list[str]
+    quantity: float
+    currencies: set[str]
+    market_value_by_currency: dict[str, float]
+    unpriced_tickers: list[str]
+
+
+def parse_yahoo_news_feed(payload: bytes, *, limit: int = 10) -> list[dict[str, str | None]]:
+    root = ET.fromstring(payload)
+    articles: list[dict[str, str | None]] = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        if not title or urlparse(link).scheme not in {"http", "https"}:
+            continue
+        source_node = item.find("source")
+        publisher = (source_node.text or "").strip() if source_node is not None else None
+        pub_date = (item.findtext("pubDate") or "").strip()
+        published_at: str | None = None
+        if pub_date:
+            try:
+                published_at = parsedate_to_datetime(pub_date).astimezone(UTC).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                published_at = None
+        articles.append(
+            {
+                "title": title,
+                "url": link,
+                "publisher": publisher or None,
+                "published_at": published_at,
+            }
+        )
+        if len(articles) >= limit:
+            break
+    return articles
+
+
+async def fetch_yahoo_news(
+    symbol: str,
+    *,
+    limit: int = 10,
+    client: httpx.AsyncClient | None = None,
+) -> list[dict[str, str | None]]:
+    normalized_symbol = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9.^=-]{1,20}", normalized_symbol):
+        raise ValueError("A valid symbol is required")
+    params = {"s": normalized_symbol, "region": "US", "lang": "en-US"}
+    if client is None:
+        async with httpx.AsyncClient(timeout=10.0) as managed_client:
+            response = await managed_client.get(YAHOO_NEWS_RSS_URL, params=params)
+            response.raise_for_status()
+            payload = response.content
+    else:
+        response = await client.get(YAHOO_NEWS_RSS_URL, params=params)
+        response.raise_for_status()
+        payload = response.content
+    return parse_yahoo_news_feed(payload, limit=limit)
+
+
+def summarize_sector_positions(
+    positions: Iterable[Position],
+    latest_quotes: dict[str, MarketQuote] | None = None,
+) -> dict[str, dict[str, object]]:
+    sectors: dict[str, _SectorSummary] = {}
+    for position in positions:
+        sector = position.sector or "unclassified"
+        entry = sectors.setdefault(
+            sector,
+            {
+                "position_count": 0,
+                "tickers": [],
+                "quantity": 0.0,
+                "currencies": set(),
+                "market_value_by_currency": {},
+                "unpriced_tickers": [],
+            },
+        )
+        entry["position_count"] += 1
+        if position.ticker not in entry["tickers"]:
+            entry["tickers"].append(position.ticker)
+        entry["quantity"] += float(position.quantity)
+        quote = (latest_quotes or {}).get(position.ticker)
+        currency = quote.currency if quote is not None else position.currency
+        entry["currencies"].add(currency)
+        if quote is None:
+            if position.ticker not in entry["unpriced_tickers"]:
+                entry["unpriced_tickers"].append(position.ticker)
+        else:
+            entry["market_value_by_currency"][currency] = (
+                entry["market_value_by_currency"].get(currency, 0.0)
+                + float(position.quantity) * float(quote.price)
+            )
+    serialized: dict[str, dict[str, object]] = {}
+    for sector, entry in sectors.items():
+        serialized[sector] = {
+            "position_count": entry["position_count"],
+            "tickers": sorted(entry["tickers"]),
+            "quantity": entry["quantity"],
+            "currencies": sorted(entry["currencies"]),
+            "unpriced_tickers": sorted(entry["unpriced_tickers"]),
+            "market_value_by_currency": {
+                currency: round(value, 2)
+                for currency, value in sorted(entry["market_value_by_currency"].items())
+            },
+        }
+    return dict(sorted(serialized.items()))
 
 
 def _to_naive_utc(value: datetime | None) -> datetime | None:
@@ -23,6 +138,11 @@ def _to_naive_utc(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _to_unix_utc(value: datetime) -> int:
+    normalized = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return int(normalized.timestamp())
 
 
 def build_market_quote(data: MarketQuoteIngest) -> MarketQuote:
@@ -203,8 +323,8 @@ async def fetch_yahoo_weekly_bars(
     ended_at: datetime | None = None,
 ) -> list[MarketHistoryBarOut]:
     ended_at = ended_at or datetime.now(UTC)
-    from_unix = int(_to_naive_utc(started_at).timestamp())
-    to_unix = int(_to_naive_utc(ended_at).timestamp())
+    from_unix = _to_unix_utc(started_at)
+    to_unix = _to_unix_utc(ended_at)
     normalized_symbol = symbol.strip().upper()
 
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -222,6 +342,33 @@ async def fetch_yahoo_weekly_bars(
         payload = response.json()
 
     return _build_yahoo_history_bars_from_payload(symbol=normalized_symbol, resolution="W", payload=payload)
+
+
+async def fetch_yahoo_daily_bars(
+    symbol: str,
+    started_at: datetime,
+    ended_at: datetime | None = None,
+) -> list[MarketHistoryBarOut]:
+    ended_at = ended_at or datetime.now(UTC)
+    from_unix = _to_unix_utc(started_at)
+    to_unix = _to_unix_utc(ended_at)
+    normalized_symbol = symbol.strip().upper()
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(
+            YAHOO_CHART_URL.format(symbol=normalized_symbol),
+            params={
+                "period1": str(from_unix),
+                "period2": str(to_unix),
+                "interval": "1d",
+                "includePrePost": "false",
+                "events": "div,splits",
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+
+    return _build_yahoo_history_bars_from_payload(symbol=normalized_symbol, resolution="D", payload=payload)
 
 
 def _build_history_bars_from_payload(

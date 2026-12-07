@@ -633,6 +633,26 @@ class ExecutedTradeOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PostTradeReviewOut(BaseModel):
+    id: UUID
+    trade_id: UUID
+    ticker: str
+    action: TradeAction
+    executed_at: datetime
+    quantity: float
+    entry_price: float
+    review_date: datetime
+    price_after_1d: float | None
+    price_after_7d: float | None
+    price_after_30d: float | None
+    return_after_1d_pct: float | None
+    return_after_7d_pct: float | None
+    return_after_30d_pct: float | None
+    assessment: Literal["positive", "negative", "neutral"] | None
+    was_decision_good: bool | None
+    notes: str | None
+
+
 class TraderExecuteRequest(BaseModel):
     proposal_id: UUID
 

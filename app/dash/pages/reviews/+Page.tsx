@@ -4,11 +4,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Currency,
   type OpportunityScan,
+  type PostTradeReview,
   type WeeklyReview,
   getInvestmentPlans,
   getOpportunityScans,
+  getPostTradeReviews,
   getWeeklyReviews,
   runOpportunityScan,
+  runPostTradeReview,
   runWeeklyReview,
 } from "../../src/lib/api";
 import { formatDateTime, formatMoney, formatPercent, formatTicker } from "../../src/lib/format";
@@ -29,6 +32,11 @@ export default function Page() {
   const weeklyReviewsQuery = useQuery({
     queryKey: queryKeys.weeklyReviews,
     queryFn: getWeeklyReviews,
+  });
+  const postTradeReviewsQuery = useQuery({
+    queryKey: queryKeys.postTradeReviews,
+    queryFn: getPostTradeReviews,
+    refetchInterval: 5 * 60_000,
   });
   const scansQuery = useQuery({
     queryKey: queryKeys.opportunityScans,
@@ -71,8 +79,29 @@ export default function Page() {
     },
   });
 
-  const loading = weeklyReviewsQuery.isLoading || scansQuery.isLoading || plansQuery.isLoading;
-  const error = weeklyReviewsQuery.error ?? scansQuery.error ?? plansQuery.error;
+  const postTradeReviewMutation = useMutation({
+    mutationFn: runPostTradeReview,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.postTradeReviews });
+    },
+    onError: (error) => {
+      setStatus({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Failed to refresh post-trade review",
+      });
+    },
+  });
+
+  const loading =
+    weeklyReviewsQuery.isLoading ||
+    postTradeReviewsQuery.isLoading ||
+    scansQuery.isLoading ||
+    plansQuery.isLoading;
+  const error =
+    weeklyReviewsQuery.error ??
+    postTradeReviewsQuery.error ??
+    scansQuery.error ??
+    plansQuery.error;
 
   const latestReview = weeklyReviewsQuery.data?.[0] ?? null;
   const latestScan = scansQuery.data?.[0] ?? null;
@@ -253,6 +282,35 @@ export default function Page() {
         </div>
       </section>
 
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <p className="panel-kicker">Paper-trade learning loop</p>
+            <h2 className="panel-title">Post-trade performance reviews</h2>
+            <p className="panel-copy">
+              Daily automation records the first available market close at 1, 7, and 30 days after
+              each fill. Outcomes are directional performance, not investment advice.
+            </p>
+          </div>
+          <span className="pill">{postTradeReviewsQuery.data?.length ?? 0} reviews</span>
+        </div>
+        <div className="list">
+          {(postTradeReviewsQuery.data ?? []).map((review) => (
+            <PostTradeReviewRow
+              key={review.id}
+              review={review}
+              refreshing={postTradeReviewMutation.isPending}
+              onRefresh={() => postTradeReviewMutation.mutate(review.trade_id)}
+            />
+          ))}
+          {(postTradeReviewsQuery.data ?? []).length === 0 ? (
+            <div className="warning empty">
+              Completed paper trades will appear here after the next scheduled post-trade review.
+            </div>
+          ) : null}
+        </div>
+      </section>
+
       {reviewWarnings.length ? (
         <section className="panel">
           <h2 className="panel-title">Current review warnings</h2>
@@ -374,6 +432,45 @@ function Metric({ label, value }: { label: string; value: string }) {
     <div className="metric-card">
       <span className="metric-label">{label}</span>
       <strong className="metric-value">{value}</strong>
+    </div>
+  );
+}
+
+function PostTradeReviewRow({
+  review,
+  refreshing,
+  onRefresh,
+}: {
+  review: PostTradeReview;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const horizons = [
+    ["1d", review.return_after_1d_pct],
+    ["7d", review.return_after_7d_pct],
+    ["30d", review.return_after_30d_pct],
+  ] as const;
+  return (
+    <div className="list-row">
+      <div>
+        <strong>
+          {formatTicker(review.ticker)} {review.action}
+        </strong>
+        <span className="list-meta">
+          {formatDateTime(review.executed_at)} · entry {formatMoney(review.entry_price, "USD")}
+        </span>
+      </div>
+      <div className="page-toolbar-inline">
+        {horizons.map(([horizon, result]) => (
+          <span className="pill" key={horizon}>
+            {horizon}: {result == null ? "pending" : `${result >= 0 ? "+" : ""}${formatPercent(result)}`}
+          </span>
+        ))}
+        <span className="pill">{review.assessment ?? "pending"}</span>
+        <button className="button button-small" disabled={refreshing} onClick={onRefresh} type="button">
+          Recheck
+        </button>
+      </div>
     </div>
   );
 }
