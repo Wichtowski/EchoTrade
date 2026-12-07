@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 from core.services import jobs
 from core.services.paper import account_state, load_account
+from core.services.review import run_trade_review
 from core.services.trading import (
     approve_trade_proposal,
     create_trade_proposal,
@@ -17,9 +18,9 @@ from core.services.trading import (
     execute_approved_paper_trade,
 )
 from fastapi import HTTPException
-from libdb.models import Base, ExecutedTrade, MarketQuote, PaperAccount, User
+from libdb.models import Base, ExecutedTrade, MarketQuote, PaperAccount, PostTradeReview, User
 from libshared.config import settings
-from libshared.schemas import TradeProposalCreate
+from libshared.schemas import MarketHistoryBarOut, TradeProposalCreate
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -139,6 +140,72 @@ async def test_sell_updates_cash_and_realized_pnl(database):
         assert state.cash == 310
         assert state.realized_pnl == 10
         assert state.positions == []
+
+
+async def test_post_trade_review_records_horizons_once(database, monkeypatch):
+    factory, user_id = database
+    proposal_id = await approved(factory, user_id, proposal())
+    async with factory() as session:
+        await execute_approved_paper_trade(session, proposal_id, user_id=user_id)
+        trade = await session.scalar(select(ExecutedTrade))
+        assert trade.status == "paper_filled"
+        trade.executed_at = datetime(2026, 9, 1, 16, 0)
+        await session.commit()
+
+    bars = [
+        MarketHistoryBarOut(
+            symbol="AMD",
+            resolution="D",
+            bar_time=datetime(2026, 9, 2, 14, 30),
+            open_price=100,
+            high_price=111,
+            low_price=99,
+            close_price=110,
+            volume=None,
+            source="yahoo",
+            captured_at=datetime(2026, 10, 13),
+        ),
+        MarketHistoryBarOut(
+            symbol="AMD",
+            resolution="D",
+            bar_time=datetime(2026, 9, 8, 14, 30),
+            open_price=100,
+            high_price=102,
+            low_price=90,
+            close_price=95,
+            volume=None,
+            source="yahoo",
+            captured_at=datetime(2026, 10, 13),
+        ),
+        MarketHistoryBarOut(
+            symbol="AMD",
+            resolution="D",
+            bar_time=datetime(2026, 10, 1, 14, 30),
+            open_price=100,
+            high_price=120,
+            low_price=99,
+            close_price=115,
+            volume=None,
+            source="yahoo",
+            captured_at=datetime(2026, 10, 13),
+        ),
+    ]
+
+    async def daily_bars(_symbol, _start, _end):
+        return bars
+
+    monkeypatch.setattr("core.services.review.fetch_yahoo_daily_bars", daily_bars)
+    now = datetime(2026, 10, 13, 16, 0, tzinfo=UTC)
+    async with factory() as session:
+        review = await run_trade_review(session, trade.id, user_id=user_id, now=now)
+        repeated = await run_trade_review(session, trade.id, user_id=user_id, now=now)
+        assert review.id == repeated.id
+        assert review.price_after_1d == 110
+        assert review.price_after_7d == 95
+        assert review.price_after_30d == 115
+        assert review.assessment == "positive"
+        assert review.was_decision_good is True
+        assert await session.scalar(select(func.count(PostTradeReview.id))) == 1
 
 
 @pytest.mark.parametrize(
@@ -364,10 +431,46 @@ async def test_report_jobs_store_results_with_naive_database_dates(database, mon
         assert await session.scalar(select(func.count(table.id))) == 1
 
 
+async def test_scheduled_trade_review_job_does_not_invoke_ai(database, monkeypatch):
+    from core.services.ai import get_ai_settings
+    from libdb.models import AutomationRun
+
+    factory, user_id = database
+    calls = 0
+
+    async def review_trades(_session, _user_id):
+        nonlocal calls
+        calls += 1
+        return 2
+
+    async def deliver(*_args):
+        return None
+
+    monkeypatch.setattr(jobs, "async_session", factory)
+    monkeypatch.setattr(jobs, "run_recent_trade_reviews", review_trades)
+    monkeypatch.setattr(jobs, "deliver_notification", deliver)
+    async with factory() as session:
+        config = await get_ai_settings(session, user_id)
+        config.automation_enabled = True
+        await session.commit()
+        job = await jobs.enqueue(session, "trade-review", user_id)
+
+    await jobs.process_job(job.id)
+
+    async with factory() as session:
+        completed = await session.get(AutomationRun, job.id)
+        assert completed.status == "completed"
+        assert completed.payload == {"reviewed_trade_count": 2}
+    assert calls == 1
+
+
 def test_calendar_holidays_early_close_and_dst():
     assert jobs.scheduled_periods(datetime(2026, 12, 25, 16, tzinfo=UTC)) == []
     assert ("daily", "2026-11-27") in jobs.scheduled_periods(
         datetime(2026, 11, 27, 18, 20, tzinfo=UTC)
+    )
+    assert ("trade-review", "2026-11-27") in jobs.scheduled_periods(
+        datetime(2026, 11, 27, 18, 35, tzinfo=UTC)
     )
     assert any(
         kind == "hourly"

@@ -47,6 +47,7 @@ from core.services.quote_refresh import build_quote_refresh_payload
 from core.services.review import (
     create_opportunity_scan,
     create_weekly_review,
+    run_recent_trade_reviews,
     serialize_opportunity_scan,
     serialize_weekly_review,
 )
@@ -129,6 +130,8 @@ def scheduled_periods(now: datetime) -> list[tuple[str, str]]:
             due.append(("hourly", ny.strftime("%Y-%m-%dT%H")))
         if closed + timedelta(minutes=15) <= now:
             due.append(("daily", day))
+        if closed + timedelta(minutes=30) <= now:
+            due.append(("trade-review", day))
         if ny.weekday() in {0, 2, 4} and opened + timedelta(hours=1) <= now < closed:
             due.append(("scan", day))
     if warsaw.weekday() == 6 and warsaw.hour >= 18:
@@ -176,7 +179,7 @@ async def process_job(job_id: UUID) -> None:
         config = await get_ai_settings(session, job.user_id)
         await session.commit()
         kind = job.kind
-        if kind in {"hourly", "daily", "weekly", "scan"} and not config.automation_enabled:
+        if kind in {"hourly", "daily", "weekly", "scan", "trade-review"} and not config.automation_enabled:
             job.status = "cancelled"
             await session.commit()
             return
@@ -211,6 +214,9 @@ async def process_job(job_id: UUID) -> None:
                 stored_count=result["stored_count"],
                 failed_symbols=result["failed_symbols"],
             )
+        elif kind == "trade-review":
+            reviewed_count = await run_recent_trade_reviews(session, job.user_id)
+            job.payload = {"reviewed_trade_count": reviewed_count}
         elif (
             job.payload is None
             or "model" not in job.payload
@@ -397,7 +403,13 @@ async def process_job(job_id: UUID) -> None:
 
 
 async def deliver_notification(session: AsyncSession, job: AutomationRun) -> None:
-    if job.notification_sent or job.kind in {"commentary", "proposal", "quotes", "capture"}:
+    if job.notification_sent or job.kind in {
+        "commentary",
+        "proposal",
+        "quotes",
+        "capture",
+        "trade-review",
+    }:
         return
     payload = job.payload or {}
     if job.kind == "hourly":
