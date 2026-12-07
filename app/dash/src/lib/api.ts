@@ -265,6 +265,26 @@ export type WeeklyReview = {
   insights: string[];
 };
 
+export type PostTradeReview = {
+  id: string;
+  trade_id: string;
+  ticker: string;
+  action: "BUY" | "SELL";
+  executed_at: string;
+  quantity: number;
+  entry_price: number;
+  review_date: string;
+  price_after_1d: number | null;
+  price_after_7d: number | null;
+  price_after_30d: number | null;
+  return_after_1d_pct: number | null;
+  return_after_7d_pct: number | null;
+  return_after_30d_pct: number | null;
+  assessment: "positive" | "negative" | "neutral" | null;
+  was_decision_good: boolean | null;
+  notes: string | null;
+};
+
 export type OpportunityCandidate = {
   ticker: string;
   sector: string | null;
@@ -675,6 +695,16 @@ export function deleteSnapshot(snapshotId: string): Promise<void> {
 
 export function getWeeklyReviews(): Promise<WeeklyReview[]> {
   return request<WeeklyReview[]>("/reviews/weekly");
+}
+
+export function getPostTradeReviews(): Promise<PostTradeReview[]> {
+  return request<PostTradeReview[]>("/reviews/trades");
+}
+
+export function runPostTradeReview(tradeId: string): Promise<PostTradeReview> {
+  return request<PostTradeReview>(`/reviews/trades/${encodeURIComponent(tradeId)}/run`, {
+    method: "POST",
+  });
 }
 
 export function runWeeklyReview(payload: {

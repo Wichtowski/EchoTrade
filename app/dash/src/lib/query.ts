@@ -17,6 +17,7 @@ export const queryKeys = {
   trades: ["trades"] as const,
   invites: ["invites"] as const,
   weeklyReviews: ["weekly-reviews"] as const,
+  postTradeReviews: ["post-trade-reviews"] as const,
   opportunityScans: ["opportunity-scans"] as const,
   quoteRefreshStatus: ["quote-refresh-status"] as const,
   snapshots: ["snapshots"] as const,

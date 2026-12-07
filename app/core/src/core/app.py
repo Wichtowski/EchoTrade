@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from libdb.models import Base
-from libdb.session import engine
+from libdb.models import AutomationRun, Base
+from libdb.session import engine, get_session
 from libshared.config import settings
-from sqlalchemy import text
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from core.routers import (
@@ -52,6 +53,7 @@ async def run_startup_repairs() -> None:
         "ALTER TABLE risk_checks ADD COLUMN IF NOT EXISTS user_id UUID",
         "ALTER TABLE executed_trades ADD COLUMN IF NOT EXISTS user_id UUID",
         "ALTER TABLE post_trade_reviews ADD COLUMN IF NOT EXISTS user_id UUID",
+        "ALTER TABLE post_trade_reviews ADD COLUMN IF NOT EXISTS assessment TEXT",
         "ALTER TABLE risk_rules ADD COLUMN IF NOT EXISTS user_id UUID",
         "ALTER TABLE executed_trades ADD COLUMN IF NOT EXISTS paper_account_id UUID REFERENCES paper_accounts(user_id)",
         "ALTER TABLE executed_trades ADD COLUMN IF NOT EXISTS paper_sequence INTEGER",
@@ -119,3 +121,31 @@ app.include_router(automation.router, tags=["automation"], dependencies=protecte
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "version": settings.app_version}
+
+
+@app.get("/health/ready")
+async def readiness(session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    """Check database connectivity and report queued automation work."""
+    try:
+        await session.execute(text("SELECT 1"))
+        queued = await session.scalar(
+            select(func.count())
+            .select_from(AutomationRun)
+            .where(AutomationRun.status == "queued")
+        )
+        running = await session.scalar(
+            select(func.count())
+            .select_from(AutomationRun)
+            .where(AutomationRun.status == "running")
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "not_ready", "database": "unavailable"},
+        ) from exc
+    return {
+        "status": "ready",
+        "database": "connected",
+        "jobs": {"queued": queued or 0, "running": running or 0},
+        "version": settings.app_version,
+    }

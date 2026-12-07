@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from libdb.models import (
+    ExecutedTrade,
     InvestmentPlan,
     InvestmentPlanTarget,
     ManualTrade,
@@ -13,6 +14,7 @@ from libdb.models import (
     OpportunityScan,
     PortfolioSnapshot,
     Position,
+    PostTradeReview,
     WeeklyReview,
 )
 from libshared.schemas import (
@@ -20,6 +22,8 @@ from libshared.schemas import (
     OpportunityCandidateOut,
     OpportunityScanOut,
     OpportunityScanRunRequest,
+    PostTradeReviewOut,
+    TradeAction,
     WeeklyReviewOut,
     WeeklyReviewPositionInsight,
     WeeklyReviewRunRequest,
@@ -31,6 +35,7 @@ from core.services.browser_capture import (
     extract_latest_capture_close,
     get_latest_capture_document,
 )
+from core.services.market_data import fetch_yahoo_daily_bars
 from core.services.paper import quote_is_fresh, utc
 from core.services.portfolio import build_snapshot_payload, latest_quote_map
 
@@ -39,6 +44,321 @@ def _as_float(value: Decimal | float | int | None) -> float:
     if value is None:
         return 0.0
     return float(value)
+
+
+def _bar_time(bar: Any) -> datetime:
+    value = bar.bar_time if hasattr(bar, "bar_time") else bar["bar_time"]
+    return utc(value)
+
+
+def _bar_close(bar: Any) -> float:
+    value = bar.close_price if hasattr(bar, "close_price") else bar["close_price"]
+    return float(value)
+
+
+def _horizon_close(
+    bars: list[Any],
+    *,
+    executed_at: datetime,
+    days: int,
+    now: datetime,
+) -> float | None:
+    target = utc(executed_at) + timedelta(days=days)
+    if utc(now) < target:
+        return None
+    latest_acceptable = target + timedelta(days=7)
+    eligible = [
+        bar
+        for bar in bars
+        if target.date() <= _bar_time(bar).date() <= latest_acceptable.date()
+    ]
+    if not eligible:
+        return None
+    return _bar_close(min(eligible, key=_bar_time))
+
+
+def _due_missing_horizons(
+    *,
+    executed_at: datetime,
+    now: datetime,
+    prices: dict[int, float | None],
+) -> list[int]:
+    return [
+        horizon
+        for horizon, price in prices.items()
+        if price is None and utc(now) >= utc(executed_at) + timedelta(days=horizon)
+    ]
+
+
+def trade_review_assessment(
+    *,
+    action: str,
+    entry_price: float,
+    prices: dict[int, float | None],
+) -> tuple[str | None, bool | None, dict[int, float]]:
+    measured_returns: dict[int, float] = {}
+    for horizon, price in prices.items():
+        if price is None or entry_price <= 0:
+            continue
+        raw_return = price / entry_price - 1
+        measured_returns[horizon] = raw_return if action == TradeAction.BUY.value else -raw_return
+    if not measured_returns:
+        return None, None, {}
+    latest_return = measured_returns[max(measured_returns)]
+    if abs(latest_return) < 0.001:
+        return "neutral", None, measured_returns
+    if latest_return > 0:
+        return "positive", True, measured_returns
+    return "negative", False, measured_returns
+
+
+def serialize_post_trade_review(
+    review: PostTradeReview, trade: ExecutedTrade
+) -> PostTradeReviewOut:
+    prices = {
+        1: None if review.price_after_1d is None else _as_float(review.price_after_1d),
+        7: None if review.price_after_7d is None else _as_float(review.price_after_7d),
+        30: None if review.price_after_30d is None else _as_float(review.price_after_30d),
+    }
+    _, _, measured_returns = trade_review_assessment(
+        action=trade.action,
+        entry_price=_as_float(trade.price),
+        prices=prices,
+    )
+    return PostTradeReviewOut(
+        id=review.id,
+        trade_id=trade.id,
+        ticker=trade.ticker,
+        action=TradeAction(trade.action),
+        executed_at=utc(trade.executed_at),
+        quantity=_as_float(trade.quantity),
+        entry_price=_as_float(trade.price),
+        review_date=utc(review.review_date),
+        price_after_1d=prices[1],
+        price_after_7d=prices[7],
+        price_after_30d=prices[30],
+        return_after_1d_pct=None if 1 not in measured_returns else round(measured_returns[1] * 100, 4),
+        return_after_7d_pct=None if 7 not in measured_returns else round(measured_returns[7] * 100, 4),
+        return_after_30d_pct=None if 30 not in measured_returns else round(measured_returns[30] * 100, 4),
+        assessment=review.assessment,
+        was_decision_good=review.was_decision_good,
+        notes=review.notes,
+    )
+
+
+async def _apply_trade_review(
+    session: AsyncSession,
+    trade: ExecutedTrade,
+    bars: list[Any],
+    *,
+    now: datetime,
+    commit: bool,
+) -> PostTradeReview:
+    review = await session.scalar(
+        select(PostTradeReview)
+        .where(PostTradeReview.trade_id == trade.id)
+        .order_by(PostTradeReview.created_at.desc())
+        .limit(1)
+    )
+    if review is None:
+        review = PostTradeReview(
+            user_id=trade.user_id,
+            trade_id=trade.id,
+            review_date=utc(now).replace(tzinfo=None),
+        )
+        session.add(review)
+
+    updated = False
+    for horizon, field in (
+        (1, "price_after_1d"),
+        (7, "price_after_7d"),
+        (30, "price_after_30d"),
+    ):
+        if getattr(review, field) is not None:
+            continue
+        price = _horizon_close(bars, executed_at=trade.executed_at, days=horizon, now=now)
+        if price is not None:
+            setattr(review, field, price)
+            updated = True
+
+    prices = {
+        1: None if review.price_after_1d is None else _as_float(review.price_after_1d),
+        7: None if review.price_after_7d is None else _as_float(review.price_after_7d),
+        30: None if review.price_after_30d is None else _as_float(review.price_after_30d),
+    }
+    assessment, was_good, returns = trade_review_assessment(
+        action=trade.action,
+        entry_price=_as_float(trade.price),
+        prices=prices,
+    )
+    review.assessment = assessment
+    review.was_decision_good = was_good
+    review.mistake_type = None
+    note_parts = (
+        [
+            "Paper-trade outcome by elapsed horizon: "
+            + ", ".join(
+                f"{horizon}d {value * 100:+.2f}%" for horizon, value in sorted(returns.items())
+            )
+        ]
+        if returns
+        else []
+    )
+    missing_horizons = _due_missing_horizons(
+        executed_at=trade.executed_at,
+        now=now,
+        prices=prices,
+    )
+    if missing_horizons:
+        note_parts.append(
+            "No daily close available yet for elapsed "
+            + ", ".join(f"{horizon}d" for horizon in missing_horizons)
+            + " horizon(s)."
+        )
+    if not note_parts:
+        note_parts.append("Waiting for the first available post-trade daily close.")
+    review.notes = " ".join(note_parts)
+    if updated:
+        review.review_date = utc(now).replace(tzinfo=None)
+    if commit:
+        await session.commit()
+        await session.refresh(review)
+    else:
+        await session.flush()
+    return review
+
+
+async def run_trade_review(
+    session: AsyncSession,
+    trade_id: UUID,
+    *,
+    user_id: UUID,
+    now: datetime | None = None,
+    commit: bool = True,
+) -> PostTradeReview:
+    trade = await session.scalar(
+        select(ExecutedTrade)
+        .where(
+            ExecutedTrade.id == trade_id,
+            ExecutedTrade.user_id == user_id,
+            ExecutedTrade.paper_account_id.is_not(None),
+            ExecutedTrade.status == "filled",
+        )
+        .with_for_update()
+    )
+    if trade is None:
+        raise ValueError(f"Filled paper trade {trade_id} not found")
+    existing = await session.scalar(
+        select(PostTradeReview)
+        .where(PostTradeReview.trade_id == trade.id)
+        .order_by(PostTradeReview.created_at.desc())
+        .limit(1)
+    )
+    if (
+        existing is not None
+        and existing.price_after_1d is not None
+        and existing.price_after_7d is not None
+        and existing.price_after_30d is not None
+    ):
+        return existing
+    now = now or datetime.now(UTC)
+    start = utc(trade.executed_at) - timedelta(days=1)
+    end = min(utc(now), utc(trade.executed_at) + timedelta(days=38))
+    bars = await fetch_yahoo_daily_bars(trade.ticker, start, end)
+    return await _apply_trade_review(session, trade, bars, now=now, commit=commit)
+
+
+async def run_recent_trade_reviews(
+    session: AsyncSession,
+    user_id: UUID,
+    *,
+    now: datetime | None = None,
+) -> int:
+    now = now or datetime.now(UTC)
+    start = utc(now) - timedelta(days=45)
+    trades = list(
+        (
+            await session.scalars(
+                select(ExecutedTrade)
+                .where(
+                    ExecutedTrade.user_id == user_id,
+                    ExecutedTrade.paper_account_id.is_not(None),
+                    ExecutedTrade.status == "filled",
+                    ExecutedTrade.executed_at >= start.replace(tzinfo=None),
+                    ExecutedTrade.executed_at <= utc(now).replace(tzinfo=None),
+                )
+                .order_by(ExecutedTrade.executed_at.asc())
+            )
+        ).all()
+    )
+    reviews = list(
+        (
+            await session.scalars(
+                select(PostTradeReview)
+                .where(PostTradeReview.trade_id.in_([trade.id for trade in trades]))
+                .order_by(PostTradeReview.created_at.desc())
+            )
+        ).all()
+    ) if trades else []
+    latest_reviews: dict[UUID, PostTradeReview] = {}
+    for review in reviews:
+        latest_reviews.setdefault(review.trade_id, review)
+    trades = [
+        trade
+        for trade in trades
+        if (
+            (review := latest_reviews.get(trade.id)) is None
+            or review.price_after_1d is None
+            or review.price_after_7d is None
+            or review.price_after_30d is None
+        )
+    ]
+    await session.commit()
+    bars_by_symbol: dict[str, list[Any]] = {}
+    for trade in trades:
+        if trade.ticker not in bars_by_symbol:
+            bars_by_symbol[trade.ticker] = await fetch_yahoo_daily_bars(
+                trade.ticker,
+                start,
+                utc(now),
+            )
+    reviewed_count = 0
+    for trade in trades:
+        locked_trade = await session.scalar(
+            select(ExecutedTrade)
+            .where(
+                ExecutedTrade.id == trade.id,
+                ExecutedTrade.user_id == user_id,
+                ExecutedTrade.paper_account_id.is_not(None),
+                ExecutedTrade.status == "filled",
+            )
+            .with_for_update()
+        )
+        if locked_trade is None:
+            continue
+        existing = await session.scalar(
+            select(PostTradeReview)
+            .where(PostTradeReview.trade_id == locked_trade.id)
+            .order_by(PostTradeReview.created_at.desc())
+            .limit(1)
+        )
+        if (
+            existing is not None
+            and existing.price_after_1d is not None
+            and existing.price_after_7d is not None
+            and existing.price_after_30d is not None
+        ):
+            continue
+        await _apply_trade_review(
+            session,
+            locked_trade,
+            bars_by_symbol[locked_trade.ticker],
+            now=now,
+            commit=False,
+        )
+        reviewed_count += 1
+    await session.commit()
+    return reviewed_count
 
 
 async def _build_quote_map_with_capture_fallback(

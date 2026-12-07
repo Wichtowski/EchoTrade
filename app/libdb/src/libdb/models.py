@@ -397,6 +397,7 @@ class PostTradeReview(Base):
     price_after_7d: Mapped[float | None] = mapped_column(Numeric, nullable=True)
     price_after_30d: Mapped[float | None] = mapped_column(Numeric, nullable=True)
     was_decision_good: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    assessment: Mapped[str | None] = mapped_column(Text, nullable=True)
     mistake_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=func.now())
