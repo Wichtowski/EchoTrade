@@ -112,38 +112,78 @@ async def enqueue(
     return job
 
 
-@lru_cache(maxsize=1)
-def market_calendar():
-    return calendars.get_calendar("XNYS")
+@lru_cache(maxsize=8)
+def market_calendar(exchange: str = "XNYS"):
+    return calendars.get_calendar(exchange)
 
 
-def scheduled_periods(now: datetime) -> list[tuple[str, str]]:
-    # shortcut: monitoring uses US sessions, add per-exchange schedules for other markets.
-    calendar = market_calendar()
-    ny = now.astimezone(ZoneInfo("America/New_York"))
+def scheduled_periods(
+    now: datetime,
+    exchanges: list[str] | None = None,
+) -> list[tuple[str, str]]:
+    normalized_exchanges = sorted(
+        {exchange.strip().upper() or "XNYS" for exchange in (exchanges or ["XNYS"])}
+    )
+    due: list[tuple[str, str]] = []
     warsaw = now.astimezone(ZoneInfo("Europe/Warsaw"))
-    day = ny.date().isoformat()
-    due = []
-    if calendar.is_session(day):
+    for exchange in normalized_exchanges:
+        try:
+            calendar = market_calendar(exchange)
+        except Exception:
+            continue
+        tz_name = getattr(calendar, "tz", None)
+        try:
+            exchange_tz = (
+                tz_name
+                if isinstance(tz_name, ZoneInfo)
+                else ZoneInfo(str(tz_name))
+            )
+        except Exception:
+            exchange_tz = (
+                ZoneInfo("America/New_York")
+                if exchange == "XNYS"
+                else ZoneInfo("UTC")
+            )
+        local = now.astimezone(exchange_tz)
+        day = local.date().isoformat()
+        if not calendar.is_session(day):
+            continue
         opened = calendar.session_open(day).to_pydatetime()
         closed = calendar.session_close(day).to_pydatetime()
+        opened = (
+            opened.replace(tzinfo=UTC)
+            if opened.tzinfo is None
+            else opened.astimezone(UTC)
+        )
+        closed = (
+            closed.replace(tzinfo=UTC)
+            if closed.tzinfo is None
+            else closed.astimezone(UTC)
+        )
+        period_hour = (
+            local.strftime("%Y-%m-%dT%H")
+            if exchange == "XNYS"
+            else f"{exchange}:{local.strftime('%Y-%m-%dT%H')}"
+        )
+        period_day = day if exchange == "XNYS" else f"{exchange}:{day}"
         if opened <= now < closed:
-            due.append(("hourly", ny.strftime("%Y-%m-%dT%H")))
+            due.append(("hourly", period_hour))
         if closed + timedelta(minutes=15) <= now:
-            due.append(("daily", day))
-        if closed + timedelta(minutes=30) <= now:
-            due.append(("trade-review", day))
-        if ny.weekday() in {0, 2, 4} and opened + timedelta(hours=1) <= now < closed:
-            due.append(("scan", day))
+            due.append(("daily", period_day))
+        if exchange == "XNYS":
+            if closed + timedelta(minutes=30) <= now:
+                due.append(("trade-review", day))
+            if (
+                local.weekday() in {0, 2, 4}
+                and opened + timedelta(hours=1) <= now < closed
+            ):
+                due.append(("scan", day))
     if warsaw.weekday() == 6 and warsaw.hour >= 18:
         due.append(("weekly", warsaw.date().isoformat()))
-    return due
+    return sorted(set(due))
 
 
 async def schedule_due(now: datetime) -> None:
-    periods = scheduled_periods(now)
-    if not periods:
-        return
     async with async_session() as session:
         users = list(
             (
@@ -159,6 +199,22 @@ async def schedule_due(now: datetime) -> None:
             ).all()
         )
         for user_id in users:
+            exchanges = list(
+                (
+                    await session.scalars(
+                        select(Position.exchange).where(
+                            Position.user_id == user_id,
+                            Position.account_type == "personal",
+                        )
+                    )
+                ).all()
+            )
+            periods = scheduled_periods(
+                now,
+                exchanges or ["XNYS"],
+            )
+            if not periods:
+                continue
             for kind, period in periods:
                 await enqueue(session, kind, user_id, period, scheduled=True)
 

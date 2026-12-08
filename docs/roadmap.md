@@ -16,6 +16,9 @@ shippable issues.
 4. **Automation incidents (#8):** stalled jobs become failed incidents and receive
    sanitized, deduplicated Discord delivery; readiness reports failed/pending
    incident counts.
+5. **Exchange-aware scheduling (#9):** positions carry an exchange identifier and
+   hourly/daily jobs use the matching exchange calendar, with XNYS as the
+   migration default.
 
 ## Next autonomous improvements
 

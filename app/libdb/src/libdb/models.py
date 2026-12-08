@@ -25,6 +25,7 @@ class Position(Base):
     average_price: Mapped[float] = mapped_column(Numeric, nullable=False)
     broker: Mapped[str] = mapped_column(Text, nullable=False, default="XTB")
     currency: Mapped[str] = mapped_column(Text, nullable=False)
+    exchange: Mapped[str] = mapped_column(Text, nullable=False, default="XNYS")
     sector: Mapped[str | None] = mapped_column(Text, nullable=True)
     thesis: Mapped[str | None] = mapped_column(Text, nullable=True)
     opened_at: Mapped[datetime | None] = mapped_column(nullable=True)
