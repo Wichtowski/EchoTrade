@@ -37,6 +37,7 @@ from libshared.schemas import (
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.services.audit import record_audit
 from core.services.paper import (
     account_state,
     execution_failures,
@@ -236,6 +237,15 @@ async def create_trade_proposal(
         final_decision="proposal_created",
     )
     session.add_all([proposal, decision])
+    await session.flush()
+    record_audit(
+        session,
+        user_id=user_id,
+        event_type="proposal.created",
+        result="created",
+        proposal_id=proposal.id,
+        metadata={"ticker": proposal.ticker, "action": proposal.action, "amount": str(proposal.amount)},
+    )
     if commit:
         await session.commit()
     else:
@@ -365,6 +375,14 @@ async def approve_trade_proposal(
         raise HTTPException(status_code=409, detail=result.summary)
     session.add(_store_risk_check(result, proposal, user_id=user_id))
     proposal.status = ProposalStatus.APPROVED.value
+    record_audit(
+        session,
+        user_id=user_id,
+        event_type="proposal.approved",
+        result="approved",
+        proposal_id=proposal.id,
+        metadata={"failed_rules": result.failed_rules},
+    )
     await session.commit()
     await session.refresh(proposal)
     return proposal
@@ -382,6 +400,14 @@ async def reject_trade_proposal(
     if proposal.status == ProposalStatus.EXECUTED.value:
         raise HTTPException(status_code=409, detail="Executed proposals cannot be rejected")
     proposal.status = ProposalStatus.REJECTED.value
+    record_audit(
+        session,
+        user_id=user_id,
+        event_type="proposal.rejected",
+        result="rejected",
+        proposal_id=proposal.id,
+        metadata={"reason": reason},
+    )
     session.add(
         AgentDecision(
             user_id=user_id,
@@ -463,6 +489,15 @@ async def execute_approved_paper_trade(
     session.add(_store_risk_check(result, proposal, user_id=user_id))
     session.add(executed_trade)
     await session.flush()
+    record_audit(
+        session,
+        user_id=user_id,
+        event_type="trade.executed",
+        result="paper_filled",
+        proposal_id=proposal.id,
+        trade_id=executed_trade.id,
+        metadata={"ticker": executed_trade.ticker, "quantity": str(executed_trade.quantity), "price": str(executed_trade.price)},
+    )
     if proposal.review_date is not None:
         session.add(
             PostTradeReview(

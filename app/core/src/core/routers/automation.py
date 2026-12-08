@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from fastapi import APIRouter
+from datetime import UTC, datetime
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
 from libdb.models import AutomationRun
 from libshared.schemas import AISettingsOut, AISettingsUpdate, AutomationRunOut
 from sqlalchemy import select
@@ -10,6 +13,30 @@ from core.services.ai import get_ai_settings, serialize_settings
 from core.services.jobs import enqueue
 
 router = APIRouter()
+
+
+@router.post("/automation/runs/{run_id}/replay", response_model=AutomationRunOut)
+async def replay_run(
+    run_id: UUID,
+    session: SessionDependency,
+    user_id: OwnerIdDependency,
+) -> AutomationRun:
+    run = await session.get(AutomationRun, run_id)
+    if run is None or run.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Automation run not found")
+    if run.status not in {"failed", "cancelled", "dead_letter"}:
+        raise HTTPException(status_code=409, detail="Only failed, cancelled, or dead-letter jobs can be replayed")
+    run.status = "queued"
+    run.attempts = 0
+    run.error = None
+    run.notification_sent = False
+    run.available_at = datetime.now(UTC).replace(tzinfo=None)
+    incident_payload = dict(run.payload or {})
+    incident_payload.pop("incident", None)
+    run.payload = incident_payload or None
+    await session.commit()
+    await session.refresh(run)
+    return run
 
 
 @router.get("/ai/settings", response_model=AISettingsOut)

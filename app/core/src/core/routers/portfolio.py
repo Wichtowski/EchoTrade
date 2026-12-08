@@ -2,18 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.services.auth import request_user_id_dependency
-from core.services.browser_capture import (
-    extract_latest_capture_close,
-    get_latest_capture_document,
-)
-from core.services.portfolio import build_snapshot_payload, latest_quote_map
 from libdb.models import ManualTrade, MarketQuote, PortfolioSnapshot, Position
 from libdb.session import get_session
 from libshared.schemas import (
@@ -24,6 +16,15 @@ from libshared.schemas import (
     PortfolioRiskOut,
     PortfolioSnapshotOut,
 )
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.services.auth import request_user_id_dependency
+from core.services.browser_capture import (
+    extract_latest_capture_close,
+    get_latest_capture_document,
+)
+from core.services.portfolio import build_snapshot_payload, latest_quote_map
 
 router = APIRouter()
 
@@ -90,6 +91,16 @@ async def create_snapshot(
         trades=trades,
         reporting_currency=reporting_currency,
     )
+    period = f"manual:{datetime.now(UTC).date().isoformat()}:{risk.currency}"
+    existing = await session.scalar(
+        select(PortfolioSnapshot).where(
+            PortfolioSnapshot.user_id == user_id,
+            PortfolioSnapshot.account_type == "personal",
+            PortfolioSnapshot.snapshot_period == period,
+        )
+    )
+    if existing is not None:
+        return existing
 
     snapshot = PortfolioSnapshot(
         user_id=user_id,
@@ -99,6 +110,7 @@ async def create_snapshot(
         positions=positions_payload,
         allocation=allocation,
         risk_summary=risk.model_dump(),
+        snapshot_period=period,
     )
     session.add(snapshot)
     await session.commit()

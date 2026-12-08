@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from libdb.models import AutomationRun, Base
 from libdb.session import engine, get_session
@@ -15,8 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from core.routers import (
+    audit,
     auth,
     automation,
+    export,
     investment_plans,
     market,
     portfolio,
@@ -29,7 +31,7 @@ from core.services.auth import require_app_access_dependency
 
 
 async def run_startup_repairs() -> None:
-    # Local dev safety net for schema changes while we don't yet have Alembic migrations.
+    # Deprecated: migrations are owned by Alembic. Kept only for a temporary compatibility check.
     statements = [
         "ALTER TABLE positions ADD COLUMN IF NOT EXISTS opened_at TIMESTAMP",
         "ALTER TABLE positions ADD COLUMN IF NOT EXISTS broker TEXT NOT NULL DEFAULT 'XTB'",
@@ -71,7 +73,6 @@ async def run_startup_repairs() -> None:
 async def lifespan(_: FastAPI):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-    await run_startup_repairs()
     from core.services.jobs import background_loop
 
     task = asyncio.create_task(background_loop()) if settings.background_jobs_enabled else None
@@ -101,6 +102,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def correlation_middleware(request: Request, call_next):
+    import json
+    import logging
+    import time
+    import uuid
+
+    correlation_id = request.headers.get("x-correlation-id") or str(uuid.uuid4())
+    started = time.monotonic()
+    response = await call_next(request)
+    response.headers["x-correlation-id"] = correlation_id
+    logging.getLogger("echotrade.http").info(
+        json.dumps(
+            {
+                "event": "http_request",
+                "correlation_id": correlation_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": round((time.monotonic() - started) * 1000, 2),
+            }
+        )
+    )
+    return response
+
 protected_dependencies = [Depends(require_app_access_dependency)]
 
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
@@ -117,6 +144,8 @@ app.include_router(market.router, prefix="/market", tags=["market"], dependencie
 app.include_router(reviews.router, prefix="/reviews", tags=["reviews"], dependencies=protected_dependencies)
 app.include_router(trading.router, tags=["trading"], dependencies=protected_dependencies)
 app.include_router(automation.router, tags=["automation"], dependencies=protected_dependencies)
+app.include_router(audit.router, tags=["audit"], dependencies=protected_dependencies)
+app.include_router(export.router, tags=["exports"], dependencies=protected_dependencies)
 
 
 @app.get("/health")

@@ -399,6 +399,7 @@ async def process_job(job_id: UUID) -> None:
                         positions=details,
                         allocation=allocation,
                         risk_summary=risk.model_dump(),
+                        snapshot_period=f"close:{job.period}:{risk.currency}",
                     )
                     session.add(snapshot)
                     await session.flush()

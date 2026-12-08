@@ -6,20 +6,6 @@ from datetime import date, datetime, time
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.services.auth import request_user_id_dependency
-from core.services.investment_plans import (
-    PlanAmountChangeEvent,
-    PlanOneOffContributionEvent,
-    PlanPauseWindow,
-    calculate_expected_contributions_total,
-    build_monthly_contribution_schedule,
-    count_scheduled_contributions,
-    next_contribution_date,
-    resolve_monthly_amount_for_date,
-)
 from libdb.models import (
     InvestmentPlan,
     InvestmentPlanAmountChange,
@@ -32,15 +18,27 @@ from libshared.schemas import (
     InvestmentPlanAmountChangeCreate,
     InvestmentPlanAmountChangeOut,
     InvestmentPlanCreate,
-    InvestmentPlanOut,
     InvestmentPlanOneOffContributionCreate,
     InvestmentPlanOneOffContributionOut,
+    InvestmentPlanOut,
     InvestmentPlanPauseCreate,
     InvestmentPlanPauseOut,
     InvestmentPlanTargetCreate,
     InvestmentPlanTargetOut,
     InvestmentPlanTargetUpdate,
     InvestmentPlanUpdate,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.services.auth import request_user_id_dependency
+from core.services.investment_plans import (
+    PlanAmountChangeEvent,
+    PlanOneOffContributionEvent,
+    PlanPauseWindow,
+    build_monthly_contribution_schedule,
+    calculate_expected_contributions_total,
+    next_contribution_date,
 )
 
 router = APIRouter()

@@ -181,6 +181,37 @@ class InviteAcceptRequest(BaseModel):
     display_name: str | None = None
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=12)
+
+
+class SessionOut(BaseModel):
+    id: UUID
+    created_at: datetime
+    expires_at: datetime
+    last_seen_at: datetime | None
+    revoked_at: datetime | None
+    ip_address: str | None
+    user_agent: str | None
+    device_label: str | None
+    is_current: bool = False
+
+    model_config = {"from_attributes": True}
+
+
+class TradingAuditEventOut(BaseModel):
+    id: UUID
+    proposal_id: UUID | None
+    trade_id: UUID | None
+    event_type: str
+    result: str
+    metadata: dict[str, Any] | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class PositionUpdate(BaseModel):
     quantity: float | None = None
     average_price: float | None = None
@@ -232,6 +263,7 @@ class ManualTradeCreate(BaseModel):
     price: float = Field(gt=0)
     broker: Broker
     currency: Currency = Currency.PLN
+    exchange: Exchange = Exchange.XNYS
     fees: float = 0
     sector: Sector | None = None
     thesis: str | None = None
@@ -248,6 +280,7 @@ class ManualTradeUpdate(BaseModel):
     price: float | None = Field(default=None, gt=0)
     broker: Broker | None = None
     currency: Currency | None = None
+    exchange: Exchange | None = None
     fees: float | None = None
     sector: Sector | None = None
     thesis: str | None = None
@@ -265,6 +298,7 @@ class ManualTradeOut(BaseModel):
     price: float
     broker: Broker
     currency: Currency
+    exchange: Exchange
     fees: float
     sector: Sector | None
     thesis: str | None

@@ -11,11 +11,11 @@ from math import isclose
 from typing import NamedTuple
 from uuid import UUID
 
+from libdb.models import ManualTrade, MarketQuote, Position
+from libshared.schemas import Currency, PortfolioRiskOut
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from libdb.models import ManualTrade, MarketQuote, Position
-from libshared.schemas import Currency, PortfolioRiskOut
 from core.services.market_data import fetch_frankfurter_rate
 
 
@@ -291,7 +291,7 @@ def _resolve_reporting_currency(
         return requested_currency.value if isinstance(requested_currency, Currency) else str(requested_currency).upper()
 
     inferred_currencies = [
-        str((quote_map.get(position.ticker).currency if quote_map.get(position.ticker) else position.currency)).upper()
+        str(quote_map.get(position.ticker).currency if quote_map.get(position.ticker) else position.currency).upper()
         for position in positions
     ]
     unique_currencies = {currency for currency in inferred_currencies if currency}

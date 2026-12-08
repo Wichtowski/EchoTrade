@@ -45,6 +45,7 @@ class ManualTrade(Base):
     price: Mapped[float] = mapped_column(Numeric, nullable=False)
     broker: Mapped[str] = mapped_column(Text, nullable=False, default="XTB")
     currency: Mapped[str] = mapped_column(Text, nullable=False)
+    exchange: Mapped[str] = mapped_column(Text, nullable=False, default="XNYS")
     fees: Mapped[float] = mapped_column(Numeric, nullable=False, default=0)
     sector: Mapped[str | None] = mapped_column(Text, nullable=True)
     thesis: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -129,6 +130,9 @@ class InvestmentPlanOneOffContribution(Base):
 
 class PortfolioSnapshot(Base):
     __tablename__ = "portfolio_snapshots"
+    __table_args__ = (
+        UniqueConstraint("user_id", "account_type", "snapshot_period", name="portfolio_snapshot_period_unique"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
@@ -139,6 +143,7 @@ class PortfolioSnapshot(Base):
     positions: Mapped[dict] = mapped_column(JSONB, nullable=False)
     allocation: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     risk_summary: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    snapshot_period: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WeeklyReview(Base):
@@ -224,6 +229,31 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(nullable=False)
     last_seen_at: Mapped[datetime | None] = mapped_column(nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    device_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TradingAuditEvent(Base):
+    __tablename__ = "trading_audit_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trade_proposals.id"), nullable=True
+    )
+    trade_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("executed_trades.id"), nullable=True
+    )
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    result: Mapped[str] = mapped_column(Text, nullable=False)
+    event_metadata: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=func.now())
 
 
 class MarketQuote(Base):

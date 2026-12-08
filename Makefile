@@ -3,7 +3,7 @@
 
 MODULES = libshared libdb core pulse signal guard bot ledger review lens wire
 
-.PHONY: sync install-all lint test help run-core up down dash backend-compose mail-up
+.PHONY: sync install-all lint test help run-core up down dash backend-compose mail-up migrate migrate-down backup-postgres verify-postgres-backup
 
 help:
 	@echo "EchoTrade targets:"
@@ -54,3 +54,15 @@ lint:
 
 test:
 	uv run --all-packages --extra dev pytest app/core/tests app/lens/tests -v
+
+migrate:
+	uv run --package core alembic -c alembic.ini upgrade head
+
+migrate-down:
+	uv run --package core alembic -c alembic.ini downgrade -1
+
+backup-postgres:
+	sh scripts/backup-postgres.sh
+
+verify-postgres-backup:
+	sh scripts/verify-backup.sh "$(ARCHIVE)"

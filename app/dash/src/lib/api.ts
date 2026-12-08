@@ -121,6 +121,7 @@ export type ManualTrade = {
   price: number;
   broker: Broker;
   currency: Currency;
+  exchange: Exchange;
   fees: number;
   sector: Sector | null;
   thesis: string | null;
