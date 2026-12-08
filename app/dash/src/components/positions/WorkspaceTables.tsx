@@ -14,11 +14,13 @@ import {
 import {
   BROKERS,
   CURRENCIES,
+  EXCHANGES,
   SECTORS,
   type Broker,
   type BrowserCaptureDocument,
   type BrowserCaptureTask,
   type Currency,
+  type Exchange,
   type InvestmentPlan,
   type ManualTrade,
   type PortfolioSnapshot,
@@ -87,6 +89,15 @@ export function TradeEntrySection({
               {CURRENCIES.map((currency) => (
                 <option key={currency} value={currency}>
                   {currency}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Exchange">
+            <select onChange={(event) => setTradeForm({ ...tradeForm, exchange: event.target.value as Exchange })} value={tradeForm.exchange}>
+              {EXCHANGES.map((exchange) => (
+                <option key={exchange} value={exchange}>
+                  {exchange}
                 </option>
               ))}
             </select>
@@ -415,6 +426,7 @@ export function PositionsSection({
               <th>Qty</th>
               <th>Avg Price</th>
               <th>Broker</th>
+              <th>Exchange</th>
               <th>Sector</th>
               <th>Opened</th>
               <th>Currency</th>
@@ -519,6 +531,7 @@ export function TradesSection({
                 <td>{trade.quantity}</td>
                 <td>{formatMoney(trade.price, trade.currency)}</td>
                 <td>{trade.broker}</td>
+                <td>{trade.exchange}</td>
                 <td>{formatMoney(trade.fees, trade.currency)}</td>
                 <td>{formatDateTime(trade.review_date)}</td>
                 {hasAnyTradeNotes ? <td>{trade.notes ?? trade.thesis ?? "—"}</td> : null}

@@ -6,6 +6,7 @@ from core.services.auth import (
     normalize_email,
     verify_password,
 )
+from core.services.audit import redact_metadata
 
 
 def test_normalize_email_trims_and_lowercases() -> None:
@@ -22,3 +23,12 @@ def test_password_hash_verifies_expected_password() -> None:
 
     assert verify_password("super-secret-pass", password_hash) is True
     assert verify_password("wrong-pass", password_hash) is False
+
+
+def test_audit_metadata_redacts_secrets() -> None:
+    redacted = redact_metadata(
+        {"password": "hunter2", "nested": {"authorization": "Bearer secret"}, "ticker": "AMD"}
+    )
+    assert redacted["password"] == "[REDACTED]"
+    assert redacted["nested"]["authorization"] == "[REDACTED]"
+    assert redacted["ticker"] == "AMD"

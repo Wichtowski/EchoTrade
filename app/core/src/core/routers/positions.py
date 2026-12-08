@@ -5,14 +5,14 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from libdb.models import Position
+from libdb.session import get_session
+from libshared.schemas import PositionCreate, PositionOut, PositionUpdate
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.services.auth import request_user_id_dependency
 from core.services.portfolio import sync_positions_from_manual_trades
-from libdb.models import Position
-from libdb.session import get_session
-from libshared.schemas import PositionCreate, PositionOut, PositionUpdate
 
 router = APIRouter()
 

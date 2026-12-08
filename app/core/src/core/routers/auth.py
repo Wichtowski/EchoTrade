@@ -3,35 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.services.auth import (
-    authenticate_user,
-    build_invite_url,
-    create_invite,
-    create_invited_user,
-    create_session_for_user,
-    get_optional_current_user,
-    get_user_by_email,
-    get_valid_invite_by_token,
-    has_any_users,
-    invite_email_enabled,
-    InviteDeliveryResult,
-    normalize_email,
-    require_current_user,
-    require_owner_user,
-    revoke_invite,
-    revoke_session_by_token,
-    send_invite_email,
-    serialize_invite,
-    serialize_user,
-    session_cookie_value,
-)
-from libdb.models import Invite
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from libdb.models import Invite, UserSession
 from libdb.session import get_session
 from libshared.config import settings
 from libshared.schemas import (
@@ -41,8 +17,39 @@ from libshared.schemas import (
     InviteDeliveryState,
     InviteOut,
     LoginRequest,
-    UserRole,
+    PasswordChangeRequest,
+    SessionOut,
     UserOut,
+    UserRole,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.services.auth import (
+    InviteDeliveryResult,
+    authenticate_user,
+    build_invite_url,
+    create_invite,
+    create_invited_user,
+    create_session_for_user,
+    get_optional_current_user,
+    get_user_by_email,
+    get_valid_invite_by_token,
+    has_any_users,
+    hash_password,
+    hash_secret,
+    invite_email_enabled,
+    normalize_email,
+    require_current_user,
+    require_owner_user,
+    revoke_invite,
+    revoke_session_by_token,
+    send_invite_email,
+    serialize_invite,
+    serialize_user,
+    session_cookie_value,
+    utc_now,
+    verify_password,
 )
 
 router = APIRouter()
@@ -86,10 +93,16 @@ async def auth_status(
 async def login(
     data: LoginRequest,
     response: Response,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> UserOut:
     user = await authenticate_user(session, email=data.email, password=data.password)
-    _, session_token = await create_session_for_user(session, user=user)
+    _, session_token = await create_session_for_user(
+        session,
+        user=user,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     _set_session_cookie(response, session_token)
     return serialize_user(user)
 
@@ -112,6 +125,93 @@ async def me(
 ) -> UserOut:
     user = await require_current_user(session, session_cookie)
     return serialize_user(user)
+
+
+@router.get("/sessions", response_model=list[SessionOut])
+async def list_sessions(
+    session: AsyncSession = Depends(get_session),
+    session_cookie: str | None = Depends(session_cookie_value),
+) -> list[SessionOut]:
+    user = await require_current_user(session, session_cookie)
+    result = await session.execute(
+        select(UserSession)
+        .where(UserSession.user_id == user.id)
+        .order_by(UserSession.created_at.desc())
+        .limit(50)
+    )
+    current_hash = hash_secret(session_cookie) if session_cookie else None
+    return [
+        SessionOut.model_validate(
+            {
+                **{field: getattr(item, field) for field in (
+                    "id", "created_at", "expires_at", "last_seen_at", "revoked_at",
+                    "ip_address", "user_agent", "device_label",
+                )},
+                "is_current": item.token_hash == current_hash,
+            }
+        )
+        for item in result.scalars().all()
+    ]
+
+
+@router.post("/sessions/{session_id}/revoke", status_code=204)
+async def revoke_other_session(
+    session_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    session_cookie: str | None = Depends(session_cookie_value),
+) -> None:
+    user = await require_current_user(session, session_cookie)
+    item = await session.get(UserSession, session_id)
+    if item is None or item.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    item.revoked_at = datetime.now(UTC).replace(tzinfo=None)
+    await session.commit()
+
+
+@router.post("/sessions/revoke-others", status_code=204)
+async def revoke_other_sessions(
+    session: AsyncSession = Depends(get_session),
+    session_cookie: str | None = Depends(session_cookie_value),
+) -> None:
+    user = await require_current_user(session, session_cookie)
+    current_hash = hash_secret(session_cookie) if session_cookie else None
+    result = await session.execute(
+        select(UserSession).where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.token_hash != current_hash if current_hash else True,
+        )
+    )
+    now = utc_now().replace(tzinfo=None)
+    for item in result.scalars().all():
+        item.revoked_at = now
+    await session.commit()
+
+
+@router.post("/password/change", status_code=204)
+async def change_password(
+    data: PasswordChangeRequest,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+    session_cookie: str | None = Depends(session_cookie_value),
+) -> None:
+    user = await require_current_user(session, session_cookie)
+    if not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+    user.password_hash = hash_password(data.new_password)
+    await session.commit()
+    current_hash = hash_secret(session_cookie) if session_cookie else None
+    result = await session.execute(
+        select(UserSession).where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.token_hash != current_hash if current_hash else True,
+        )
+    )
+    now = utc_now().replace(tzinfo=None)
+    for item in result.scalars().all():
+        item.revoked_at = now
+    await session.commit()
 
 
 @router.get("/invites", response_model=list[InviteOut])
@@ -178,6 +278,7 @@ async def revoke_user_invite(
 async def accept_invite(
     data: InviteAcceptRequest,
     response: Response,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> UserOut:
     invite = await get_valid_invite_by_token(session, data.token)
@@ -197,6 +298,11 @@ async def accept_invite(
         password=data.password,
         display_name=data.display_name,
     )
-    _, session_token = await create_session_for_user(session, user=user)
+    _, session_token = await create_session_for_user(
+        session,
+        user=user,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     _set_session_cookie(response, session_token)
     return serialize_user(user)

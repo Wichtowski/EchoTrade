@@ -24,6 +24,14 @@ Start the database with `docker compose up -d echo-postgres`, then `make run-cor
 
 Use `make test` for Python tests and `cd app/dash && bun run lint && bun run build` for the dashboard. Database integration tests require an explicitly supplied isolated `ECHO_TEST_DATABASE_URL`; they create and remove their own schemas.
 
+## Operations
+
+- Run `make migrate` before starting a new release. Startup no longer repairs database schema automatically.
+- Create a PostgreSQL backup with `make backup-postgres`; set `ECHO_DATABASE_URL` and optionally `ECHO_BACKUP_DIR` and `ECHO_BACKUP_RETENTION_DAYS`.
+- Verify restores in an isolated database with `make verify-postgres-backup ARCHIVE=/absolute/path/backup.dump`; set `ECHO_RESTORE_DATABASE_URL`.
+- HTTP logs include a JSON `correlation_id` and `X-Correlation-ID` response header. Operators can filter by it across proxy and application logs.
+- Owners can export positions, trades, proposals, and snapshots as JSON or CSV from `/exports/{dataset}?format=json|csv`.
+
 ## Models and automation
 
 Configure `ECHO_OPENAI_API_KEY` on the server. In **AI & Automation**, owners select separate commentary/proposal models and reasoning effort. Supported choices are `gpt-6-luna` (default), `gpt-6.1-sol`, and `gpt-6-astra`. Preferences are persisted per user and used by both manual requests and scheduled jobs. The browser never receives the API key. Higher model/effort selections and web searches incur provider usage charges.

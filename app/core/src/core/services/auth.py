@@ -84,6 +84,23 @@ def issue_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def derive_device_label(user_agent: str | None) -> str | None:
+    if not user_agent:
+        return None
+    lowered = user_agent.lower()
+    if "iphone" in lowered or "ipad" in lowered:
+        return "Apple mobile"
+    if "android" in lowered:
+        return "Android"
+    if "macintosh" in lowered:
+        return "Mac"
+    if "windows" in lowered:
+        return "Windows"
+    if "linux" in lowered:
+        return "Linux"
+    return "Other"
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -182,6 +199,8 @@ async def create_session_for_user(
     session: AsyncSession,
     *,
     user: User,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
 ) -> tuple[UserSession, str]:
     raw_token = issue_token()
     now = utc_now().replace(tzinfo=None)
@@ -190,6 +209,9 @@ async def create_session_for_user(
         token_hash=hash_secret(raw_token),
         expires_at=session_expiry().replace(tzinfo=None),
         last_seen_at=now,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        device_label=derive_device_label(user_agent),
     )
     user.last_login_at = now
     session.add(user_session)

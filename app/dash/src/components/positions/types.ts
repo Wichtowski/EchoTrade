@@ -1,4 +1,4 @@
-import type { Broker, Currency, Sector } from "../../lib/api";
+import type { Broker, Currency, Exchange, Sector } from "../../lib/api";
 
 export type PositionFormState = {
   account_type: string;
@@ -20,6 +20,7 @@ export type TradeFormState = {
   price: string;
   broker: Broker;
   currency: Currency;
+  exchange: Exchange;
   fees: string;
   sector: Sector;
   thesis: string;
