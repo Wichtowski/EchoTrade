@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from core.services.audit import redact_metadata
 from core.services.auth import (
     hash_password,
     hash_secret,
     normalize_email,
     verify_password,
 )
-from core.services.audit import redact_metadata
+from libshared.schemas import ManualTradeCreate
+from pydantic import ValidationError
 
 
 def test_normalize_email_trims_and_lowercases() -> None:
@@ -32,3 +34,19 @@ def test_audit_metadata_redacts_secrets() -> None:
     assert redacted["password"] == "[REDACTED]"
     assert redacted["nested"]["authorization"] == "[REDACTED]"
     assert redacted["ticker"] == "AMD"
+
+
+def test_manual_trade_rejects_invalid_numeric_payload() -> None:
+    try:
+        ManualTradeCreate.model_validate(
+            {
+                "ticker": "AMD",
+                "action": "BUY",
+                "quantity": 0,
+                "price": -1,
+                "broker": "XTB",
+            }
+        )
+    except ValidationError:
+        return
+    raise AssertionError("Invalid trade payload was accepted")

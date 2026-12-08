@@ -4,6 +4,12 @@ import {
   getAISettings,
   getAutomationRuns,
   queueResearch,
+  replayAutomationRun,
+  getSessions,
+  revokeSession,
+  revokeOtherSessions,
+  changePassword,
+  downloadExport,
   saveAISettings,
   type AISettings,
 } from "../../src/lib/api";
@@ -22,8 +28,14 @@ export default function Page() {
     queryFn: getAutomationRuns,
     refetchInterval: 5000,
   });
+  const sessions = useQuery({
+    queryKey: ["auth-sessions"],
+    queryFn: getSessions,
+  });
   const [draft, setDraft] = useState<AISettings | null>(null);
   const [status, setStatus] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const save = useMutation({
     mutationFn: saveAISettings,
     onSuccess: async () => {
@@ -39,9 +51,47 @@ export default function Page() {
       await client.invalidateQueries({ queryKey: ["automation-runs"] });
     },
   });
+  const replay = useMutation({
+    mutationFn: replayAutomationRun,
+    onSuccess: async () => {
+      setStatus("Failed job queued for replay.");
+      await client.invalidateQueries({ queryKey: ["automation-runs"] });
+    },
+  });
+  const revoke = useMutation({
+    mutationFn: revokeSession,
+    onSuccess: async () => {
+      setStatus("Session revoked.");
+      await client.invalidateQueries({ queryKey: ["auth-sessions"] });
+    },
+  });
+  const revokeOthers = useMutation({
+    mutationFn: revokeOtherSessions,
+    onSuccess: async () => {
+      setStatus("Other sessions revoked.");
+      await client.invalidateQueries({ queryKey: ["auth-sessions"] });
+    },
+  });
+  const password = useMutation({
+    mutationFn: () => changePassword(currentPassword, newPassword),
+    onSuccess: () => {
+      setCurrentPassword("");
+      setNewPassword("");
+      setStatus("Password changed. Other sessions were revoked.");
+    },
+  });
   const value = draft ?? config.data;
   const editable = user?.role === "owner";
-  const error = config.error ?? runs.error ?? save.error ?? research.error;
+  const error =
+    config.error ??
+    runs.error ??
+    sessions.error ??
+    save.error ??
+    research.error ??
+    replay.error ??
+    revoke.error ??
+    revokeOthers.error ??
+    password.error;
   function update(patch: Partial<AISettings>) {
     if (value) setDraft({ ...value, ...patch });
   }
@@ -154,6 +204,103 @@ export default function Page() {
       ) : (
         <div className="status">Loading model settings…</div>
       )}
+      {editable ? (
+        <section className="grid grid-2">
+          <div className="panel">
+            <h2 className="panel-title">Account security</h2>
+            <form
+              className="form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                password.mutate();
+              }}
+            >
+              <div className="form-grid form-grid-2">
+                <div className="field">
+                  <label htmlFor="current-password">Current password</label>
+                  <input
+                    id="current-password"
+                    minLength={1}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    type="password"
+                    value={currentPassword}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="new-password">New password</label>
+                  <input
+                    id="new-password"
+                    minLength={12}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    type="password"
+                    value={newPassword}
+                  />
+                </div>
+              </div>
+              <button className="button" disabled={password.isPending} type="submit">
+                Change password
+              </button>
+            </form>
+          </div>
+          <div className="panel">
+            <h2 className="panel-title">Data export</h2>
+            <p className="panel-copy">Download owner-only workspace history as JSON or CSV.</p>
+            <div className="page-toolbar-inline">
+              {(["positions", "trades", "snapshots", "proposals"] as const).map((dataset) => (
+                <button
+                  key={dataset}
+                  className="button secondary"
+                  onClick={() => void downloadExport(dataset, "csv")}
+                  type="button"
+                >
+                  CSV · {dataset}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+      {editable ? (
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <p className="panel-kicker">Active access</p>
+              <h2 className="panel-title">Sessions</h2>
+            </div>
+            <button
+              className="button secondary"
+              disabled={revokeOthers.isPending}
+              onClick={() => revokeOthers.mutate()}
+              type="button"
+            >
+              Revoke other sessions
+            </button>
+          </div>
+          <div className="list">
+            {sessions.data?.map((item) => (
+              <article className="panel" key={item.id}>
+                <div className="panel-head">
+                  <h3>{item.device_label ?? "Unknown device"}</h3>
+                  <span className="pill">{item.is_current ? "current" : item.revoked_at ? "revoked" : "active"}</span>
+                </div>
+                <p className="panel-copy">
+                  {item.ip_address ?? "Unknown IP"} · last seen {formatDateTime(item.last_seen_at)}
+                </p>
+                {!item.is_current && !item.revoked_at ? (
+                  <button
+                    className="button secondary"
+                    disabled={revoke.isPending}
+                    onClick={() => revoke.mutate(item.id)}
+                    type="button"
+                  >
+                    Revoke
+                  </button>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
       <section className="panel">
         <h2 className="panel-title">Run research</h2>
         <p className="panel-copy">
@@ -210,6 +357,16 @@ export default function Page() {
             {run.payload?.model && (
               <p className="panel-copy">{run.payload.model}</p>
             )}
+            {editable && (run.status === "failed" || run.status === "dead_letter") ? (
+              <button
+                className="button secondary"
+                disabled={replay.isPending}
+                onClick={() => replay.mutate(run.id)}
+                type="button"
+              >
+                Replay job
+              </button>
+            ) : null}
             <p className="research-copy">
               {run.payload?.commentary ?? run.payload?.reason}
             </p>

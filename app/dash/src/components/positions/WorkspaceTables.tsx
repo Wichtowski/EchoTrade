@@ -231,6 +231,7 @@ function PositionRow({
       <td>{position.quantity}</td>
       <td>{formatMoney(position.average_price, position.currency)}</td>
       <td>{position.broker}</td>
+      <td>{position.exchange}</td>
       <td>{position.sector ?? "—"}</td>
       <td>{formatDateTime(position.opened_at)}</td>
       <td>{position.currency}</td>

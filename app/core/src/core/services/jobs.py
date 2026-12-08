@@ -40,6 +40,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.services.ai import generate_research, get_ai_settings, log_research, research_context
+from core.services.audit import record_audit
 from core.services.browser_capture import build_capture_payload
 from core.services.market_data import build_market_quote, fetch_yahoo_quotes
 from core.services.paper import account_state, load_account, update_loss_baselines
@@ -133,33 +134,17 @@ def scheduled_periods(
             continue
         tz_name = getattr(calendar, "tz", None)
         try:
-            exchange_tz = (
-                tz_name
-                if isinstance(tz_name, ZoneInfo)
-                else ZoneInfo(str(tz_name))
-            )
+            exchange_tz = tz_name if isinstance(tz_name, ZoneInfo) else ZoneInfo(str(tz_name))
         except Exception:
-            exchange_tz = (
-                ZoneInfo("America/New_York")
-                if exchange == "XNYS"
-                else ZoneInfo("UTC")
-            )
+            exchange_tz = ZoneInfo("America/New_York") if exchange == "XNYS" else ZoneInfo("UTC")
         local = now.astimezone(exchange_tz)
         day = local.date().isoformat()
         if not calendar.is_session(day):
             continue
         opened = calendar.session_open(day).to_pydatetime()
         closed = calendar.session_close(day).to_pydatetime()
-        opened = (
-            opened.replace(tzinfo=UTC)
-            if opened.tzinfo is None
-            else opened.astimezone(UTC)
-        )
-        closed = (
-            closed.replace(tzinfo=UTC)
-            if closed.tzinfo is None
-            else closed.astimezone(UTC)
-        )
+        opened = opened.replace(tzinfo=UTC) if opened.tzinfo is None else opened.astimezone(UTC)
+        closed = closed.replace(tzinfo=UTC) if closed.tzinfo is None else closed.astimezone(UTC)
         period_hour = (
             local.strftime("%Y-%m-%dT%H")
             if exchange == "XNYS"
@@ -173,10 +158,7 @@ def scheduled_periods(
         if exchange == "XNYS":
             if closed + timedelta(minutes=30) <= now:
                 due.append(("trade-review", day))
-            if (
-                local.weekday() in {0, 2, 4}
-                and opened + timedelta(hours=1) <= now < closed
-            ):
+            if local.weekday() in {0, 2, 4} and opened + timedelta(hours=1) <= now < closed:
                 due.append(("scan", day))
     if warsaw.weekday() == 6 and warsaw.hour >= 18:
         due.append(("weekly", warsaw.date().isoformat()))
@@ -236,7 +218,10 @@ async def process_job(job_id: UUID) -> None:
         config = await get_ai_settings(session, job.user_id)
         await session.commit()
         kind = job.kind
-        if kind in {"hourly", "daily", "weekly", "scan", "trade-review"} and not config.automation_enabled:
+        if (
+            kind in {"hourly", "daily", "weekly", "scan", "trade-review"}
+            and not config.automation_enabled
+        ):
             job.status = "cancelled"
             await session.commit()
             return
@@ -391,18 +376,26 @@ async def process_job(job_id: UUID) -> None:
                     total, details, allocation, risk = await build_snapshot_payload(
                         positions, quotes, trades=trades
                     )
-                    snapshot = PortfolioSnapshot(
-                        user_id=job.user_id,
-                        account_type="personal",
-                        total_value=total,
-                        currency=risk.currency,
-                        positions=details,
-                        allocation=allocation,
-                        risk_summary=risk.model_dump(),
-                        snapshot_period=f"close:{job.period}:{risk.currency}",
+                    snapshot_period = f"close:{job.period}:{risk.currency}"
+                    snapshot = await session.scalar(
+                        select(PortfolioSnapshot).where(
+                            PortfolioSnapshot.user_id == job.user_id,
+                            PortfolioSnapshot.snapshot_period == snapshot_period,
+                        )
                     )
-                    session.add(snapshot)
-                    await session.flush()
+                    if snapshot is None:
+                        snapshot = PortfolioSnapshot(
+                            user_id=job.user_id,
+                            account_type="personal",
+                            total_value=total,
+                            currency=risk.currency,
+                            positions=details,
+                            allocation=allocation,
+                            risk_summary=risk.model_dump(),
+                            snapshot_period=snapshot_period,
+                        )
+                        session.add(snapshot)
+                        await session.flush()
                     job.request = {
                         **job.request,
                         "snapshot_id": str(snapshot.id),
@@ -514,7 +507,9 @@ def sanitize_incident_error(error: str | None) -> str:
     summary = re.sub(r"https?://\S+", "[URL]", error)
     summary = re.sub(
         r"(?i)\b(?:api[_-]?key|token|secret|password|authorization)\b[=:]\s*\S+",
-        lambda match: f"{match.group(0).split('=', 1)[0] if '=' in match.group(0) else match.group(0).split(':', 1)[0]}=[REDACTED]",
+        lambda match: (
+            f"{match.group(0).split('=', 1)[0] if '=' in match.group(0) else match.group(0).split(':', 1)[0]}=[REDACTED]"
+        ),
         summary,
     )
     summary = re.sub(r"\s+", " ", summary).strip()
@@ -527,9 +522,9 @@ async def reconcile_job_incidents(
     now: datetime | None = None,
 ) -> int:
     now = now or datetime.now(UTC)
-    cutoff = (
-        now - timedelta(seconds=max(30, settings.automation_stuck_seconds))
-    ).replace(tzinfo=None)
+    cutoff = (now - timedelta(seconds=max(30, settings.automation_stuck_seconds))).replace(
+        tzinfo=None
+    )
 
     stuck = list(
         (
@@ -542,10 +537,8 @@ async def reconcile_job_incidents(
         ).all()
     )
     for job in stuck:
-        job.status = "failed"
-        job.error = (
-            f"Job stalled for more than {settings.automation_stuck_seconds} seconds"
-        )
+        job.status = "dead_letter"
+        job.error = f"Job stalled for more than {settings.automation_stuck_seconds} seconds"
         job.notification_sent = False
         job.updated_at = now.replace(tzinfo=None)
         job.available_at = now.replace(tzinfo=None)
@@ -563,7 +556,7 @@ async def reconcile_job_incidents(
             await session.scalars(
                 select(AutomationRun)
                 .where(
-                    AutomationRun.status == "failed",
+                    AutomationRun.status.in_(["failed", "dead_letter"]),
                     AutomationRun.notification_sent.is_(False),
                     AutomationRun.available_at <= now.replace(tzinfo=None),
                 )
@@ -600,9 +593,9 @@ async def reconcile_job_incidents(
                 )
                 response.raise_for_status()
             except (httpx.HTTPError, httpx.HTTPStatusError):
-                job.available_at = (
-                    now + timedelta(seconds=30 * max(1, job.attempts))
-                ).replace(tzinfo=None)
+                job.available_at = (now + timedelta(seconds=30 * max(1, job.attempts))).replace(
+                    tzinfo=None
+                )
                 continue
             job.notification_sent = True
             sent += 1
@@ -690,9 +683,13 @@ async def background_loop() -> None:
                             async with async_session() as session:
                                 failed = await session.get(AutomationRun, job_id)
                                 failed.status = (
-                                    "queued" if retryable and failed.attempts < 3 else "failed"
+                                    "queued"
+                                    if retryable and failed.attempts < 3
+                                    else "dead_letter"
+                                    if retryable
+                                    else "failed"
                                 )
-                                if failed.status == "failed":
+                                if failed.status in {"failed", "dead_letter"}:
                                     failed.notification_sent = False
                                     failed.payload = {
                                         **(failed.payload or {}),
@@ -719,6 +716,19 @@ async def background_loop() -> None:
                                 failed.available_at = (
                                     datetime.now(UTC) + timedelta(seconds=30 * failed.attempts)
                                 ).replace(tzinfo=None)
+                                record_audit(
+                                    session,
+                                    user_id=failed.user_id,
+                                    event_type="automation.retry_scheduled"
+                                    if failed.status == "queued"
+                                    else "automation.dead_letter",
+                                    result=failed.status,
+                                    metadata={
+                                        "kind": failed.kind,
+                                        "attempt": failed.attempts,
+                                        "error": failed.error,
+                                    },
+                                )
                                 await session.commit()
                             logger.warning(
                                 "Background job %s failed (%s)", job_id, type(exc).__name__

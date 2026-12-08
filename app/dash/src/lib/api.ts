@@ -158,6 +158,18 @@ export type AuthUser = {
   last_login_at: string | null;
 };
 
+export type AuthSession = {
+  id: string;
+  created_at: string;
+  expires_at: string;
+  last_seen_at: string | null;
+  revoked_at: string | null;
+  ip_address: string | null;
+  user_agent: string | null;
+  device_label: string | null;
+  is_current: boolean;
+};
+
 export type Invite = {
   id: string;
   email: string | null;
@@ -457,6 +469,9 @@ export function saveAISettings(value: AISettings) {
   return request<AISettings>("/ai/settings", { method: "PUT", body: JSON.stringify({ commentary_model, proposal_model, reasoning_effort, automation_enabled, proposals_enabled }) });
 }
 export function getAutomationRuns() { return request<AutomationRun[]>("/automation/runs"); }
+export function replayAutomationRun(runId: string) {
+  return request<AutomationRun>(`/automation/runs/${runId}/replay`, { method: "POST" });
+}
 export function queueResearch(kind: "commentary" | "proposal") { return request<AutomationRun>(`/ai/${kind}`, { method: "POST" }); }
 export function getPaperAccount() { return request<PaperAccount>("/paper/account"); }
 export function setPaperStatus(status: "active" | "paused") { return request<PaperAccount>("/paper/account", { method: "PATCH", body: JSON.stringify({ status }) }); }
@@ -488,6 +503,25 @@ export function login(payload: { email: string; password: string }): Promise<Aut
 export function logout(): Promise<void> {
   return request<void>("/auth/logout", {
     method: "POST",
+  });
+}
+
+export function getSessions(): Promise<AuthSession[]> {
+  return request<AuthSession[]>("/auth/sessions");
+}
+
+export function revokeSession(sessionId: string): Promise<void> {
+  return request<void>(`/auth/sessions/${sessionId}/revoke`, { method: "POST" });
+}
+
+export function revokeOtherSessions(): Promise<void> {
+  return request<void>("/auth/sessions/revoke-others", { method: "POST" });
+}
+
+export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  return request<void>("/auth/password/change", {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   });
 }
 
@@ -675,6 +709,24 @@ export function deleteTrade(tradeId: string): Promise<void> {
   return request<void>(`/trades/${tradeId}`, {
     method: "DELETE",
   });
+}
+
+export async function downloadExport(dataset: "positions" | "trades" | "snapshots" | "proposals", format: "json" | "csv" = "json") {
+  const response = await fetch(`${API_BASE_URL}/exports/${dataset}?format=${format}`, {
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(`Export failed (${response.status})`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `echotrade-${dataset}.${format}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function getRisk(reportingCurrency?: Currency): Promise<PortfolioRisk> {

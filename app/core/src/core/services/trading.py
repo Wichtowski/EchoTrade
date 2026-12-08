@@ -11,6 +11,7 @@ from libdb.models import (
     AgentDecision,
     ExecutedTrade,
     MarketQuote,
+    PortfolioSnapshot,
     PostTradeReview,
     RiskCheck,
     RiskRule,
@@ -244,7 +245,11 @@ async def create_trade_proposal(
         event_type="proposal.created",
         result="created",
         proposal_id=proposal.id,
-        metadata={"ticker": proposal.ticker, "action": proposal.action, "amount": str(proposal.amount)},
+        metadata={
+            "ticker": proposal.ticker,
+            "action": proposal.action,
+            "amount": str(proposal.amount),
+        },
     )
     if commit:
         await session.commit()
@@ -334,6 +339,18 @@ async def evaluate_trade_proposal(
         ProposalStatus.PENDING.value if result.approved else ProposalStatus.REJECTED.value
     )
     session.add(risk_check)
+    record_audit(
+        session,
+        user_id=user_id,
+        event_type="risk.evaluated",
+        result="passed" if result.approved else "rejected",
+        proposal_id=proposal.id,
+        metadata={
+            "failed_rules": result.failed_rules,
+            "warnings": result.warnings,
+            "summary": result.summary,
+        },
+    )
     await session.commit()
     await session.refresh(risk_check)
     return risk_check
@@ -489,6 +506,35 @@ async def execute_approved_paper_trade(
     session.add(_store_risk_check(result, proposal, user_id=user_id))
     session.add(executed_trade)
     await session.flush()
+    paper_state = await account_state(session, account)
+    if paper_state.equity is not None:
+        snapshot_period = f"paper-fill:{executed_trade.id}"
+        existing_snapshot = await session.scalar(
+            select(PortfolioSnapshot).where(
+                PortfolioSnapshot.user_id == user_id,
+                PortfolioSnapshot.snapshot_period == snapshot_period,
+            )
+        )
+        if existing_snapshot is None:
+            session.add(
+                PortfolioSnapshot(
+                    user_id=user_id,
+                    account_type="experimental",
+                    snapshot_period=snapshot_period,
+                    total_value=paper_state.equity,
+                    currency=paper_state.currency,
+                    positions=[
+                        position.model_dump(mode="json") for position in paper_state.positions
+                    ],
+                    allocation=None,
+                    risk_summary={
+                        "cash": paper_state.cash,
+                        "realized_pnl": paper_state.realized_pnl,
+                        "unrealized_pnl": paper_state.unrealized_pnl,
+                        "warnings": paper_state.warnings,
+                    },
+                )
+            )
     record_audit(
         session,
         user_id=user_id,
@@ -496,7 +542,11 @@ async def execute_approved_paper_trade(
         result="paper_filled",
         proposal_id=proposal.id,
         trade_id=executed_trade.id,
-        metadata={"ticker": executed_trade.ticker, "quantity": str(executed_trade.quantity), "price": str(executed_trade.price)},
+        metadata={
+            "ticker": executed_trade.ticker,
+            "quantity": str(executed_trade.quantity),
+            "price": str(executed_trade.price),
+        },
     )
     if proposal.review_date is not None:
         session.add(

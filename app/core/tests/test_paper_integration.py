@@ -16,6 +16,7 @@ from core.services.trading import (
     create_trade_proposal,
     evaluate_trade_proposal,
     execute_approved_paper_trade,
+    get_owned_proposal,
 )
 from fastapi import HTTPException
 from libdb.models import (
@@ -24,6 +25,7 @@ from libdb.models import (
     ExecutedTrade,
     MarketQuote,
     PaperAccount,
+    PortfolioSnapshot,
     PostTradeReview,
     User,
 )
@@ -114,6 +116,22 @@ async def approved(factory, user_id, data):
         return result.id
 
 
+async def test_cross_user_proposal_access_is_denied(database):
+    factory, owner_id = database
+    proposal_id = await approved(factory, owner_id, proposal())
+    async with factory() as session:
+        other = User(
+            email=f"{uuid4()}@example.com",
+            password_hash="test",
+            role="owner",
+        )
+        session.add(other)
+        await session.commit()
+        with pytest.raises(HTTPException) as exc:
+            await get_owned_proposal(session, proposal_id, user_id=other.id)
+        assert exc.value.status_code == 404
+
+
 async def test_concurrent_retry_fills_once_and_preserves_cash(database):
     factory, user_id = database
     proposal_id = await approved(factory, user_id, proposal())
@@ -131,6 +149,7 @@ async def test_concurrent_retry_fills_once_and_preserves_cash(database):
         assert state.cash == 250
         assert state.equity == 300
         assert state.positions[0].quantity == 0.5
+        assert await session.scalar(select(func.count(PortfolioSnapshot.id))) == 1
 
 
 async def test_sell_updates_cash_and_realized_pnl(database):
@@ -555,10 +574,7 @@ def test_exchange_aware_periods_are_separate():
     periods = jobs.scheduled_periods(now, ["XNYS", "XLON"])
 
     assert any(kind == "hourly" and not period.startswith("XLON:") for kind, period in periods)
-    assert any(
-        kind == "hourly" and period.startswith("XLON:")
-        for kind, period in periods
-    )
+    assert any(kind == "hourly" and period.startswith("XLON:") for kind, period in periods)
 
 
 def test_movement_alerts_require_fresh_matching_quotes():

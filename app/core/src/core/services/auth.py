@@ -31,6 +31,7 @@ from libdb.models import (
     RiskCheck,
     RiskRule,
     TradeProposal,
+    TradingAuditEvent,
     TradingBudget,
     User,
     UserSession,
@@ -280,7 +281,9 @@ async def revoke_invite(
         raise HTTPException(status_code=404, detail="Invite not found")
     accepted_user_id = invite.accepted_by_user_id
     if accepted_user_id is not None:
-        await delete_invited_user_workspace(session, user_id=accepted_user_id, owner_user_id=owner_user_id)
+        await delete_invited_user_workspace(
+            session, user_id=accepted_user_id, owner_user_id=owner_user_id
+        )
         invite.accepted_by_user_id = None
     if invite.revoked_at is None:
         invite.revoked_at = utc_now().replace(tzinfo=None)
@@ -304,13 +307,27 @@ async def delete_invited_user_workspace(
     if user.invited_by_user_id != owner_user_id:
         raise HTTPException(status_code=403, detail="You can only remove users you invited")
 
-    plan_ids_result = await session.execute(select(InvestmentPlan.id).where(InvestmentPlan.user_id == user_id))
+    plan_ids_result = await session.execute(
+        select(InvestmentPlan.id).where(InvestmentPlan.user_id == user_id)
+    )
     plan_ids = list(plan_ids_result.scalars().all())
     if plan_ids:
-        await session.execute(delete(InvestmentPlanTarget).where(InvestmentPlanTarget.plan_id.in_(plan_ids)))
-        await session.execute(delete(InvestmentPlanPause).where(InvestmentPlanPause.plan_id.in_(plan_ids)))
-        await session.execute(delete(InvestmentPlanAmountChange).where(InvestmentPlanAmountChange.plan_id.in_(plan_ids)))
-        await session.execute(delete(InvestmentPlanOneOffContribution).where(InvestmentPlanOneOffContribution.plan_id.in_(plan_ids)))
+        await session.execute(
+            delete(InvestmentPlanTarget).where(InvestmentPlanTarget.plan_id.in_(plan_ids))
+        )
+        await session.execute(
+            delete(InvestmentPlanPause).where(InvestmentPlanPause.plan_id.in_(plan_ids))
+        )
+        await session.execute(
+            delete(InvestmentPlanAmountChange).where(
+                InvestmentPlanAmountChange.plan_id.in_(plan_ids)
+            )
+        )
+        await session.execute(
+            delete(InvestmentPlanOneOffContribution).where(
+                InvestmentPlanOneOffContribution.plan_id.in_(plan_ids)
+            )
+        )
         await session.execute(delete(InvestmentPlan).where(InvestmentPlan.id.in_(plan_ids)))
 
     await session.execute(delete(ManualTrade).where(ManualTrade.user_id == user_id))
@@ -325,9 +342,12 @@ async def delete_invited_user_workspace(
     await session.execute(delete(AgentDecision).where(AgentDecision.user_id == user_id))
     await session.execute(delete(TradingBudget).where(TradingBudget.user_id == user_id))
     await session.execute(delete(RiskRule).where(RiskRule.user_id == user_id))
+    await session.execute(delete(TradingAuditEvent).where(TradingAuditEvent.user_id == user_id))
     await session.execute(delete(UserSession).where(UserSession.user_id == user_id))
     await session.execute(delete(Invite).where(Invite.created_by_user_id == user_id))
-    accepted_invites = await session.execute(select(Invite).where(Invite.accepted_by_user_id == user_id))
+    accepted_invites = await session.execute(
+        select(Invite).where(Invite.accepted_by_user_id == user_id)
+    )
     for invite in accepted_invites.scalars().all():
         invite.accepted_by_user_id = None
     user.is_active = False
@@ -444,7 +464,11 @@ def send_invite_email(*, recipient_email: str, invite_url: str, invited_by: str 
     message["From"] = f"{sender_name} <{settings.smtp_from_email}>"
     message["To"] = recipient_email
     message["Date"] = formatdate(localtime=True)
-    message["Message-ID"] = make_msgid(domain=(settings.smtp_from_email.split("@", 1)[1] if "@" in settings.smtp_from_email else None))
+    message["Message-ID"] = make_msgid(
+        domain=(
+            settings.smtp_from_email.split("@", 1)[1] if "@" in settings.smtp_from_email else None
+        )
+    )
     message.set_content(
         "\n".join(
             [
