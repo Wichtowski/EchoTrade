@@ -549,6 +549,18 @@ def test_calendar_holidays_early_close_and_dst():
     )
 
 
+def test_exchange_aware_periods_are_separate():
+    now = datetime(2026, 12, 8, 14, 30, tzinfo=UTC)
+
+    periods = jobs.scheduled_periods(now, ["XNYS", "XLON"])
+
+    assert any(kind == "hourly" and not period.startswith("XLON:") for kind, period in periods)
+    assert any(
+        kind == "hourly" and period.startswith("XLON:")
+        for kind, period in periods
+    )
+
+
 def test_movement_alerts_require_fresh_matching_quotes():
     before = {"AMD": {"price": 100, "currency": "USD", "fresh": True}}
     current = {"AMD": {"price": 110, "currency": "USD", "fresh": True}}

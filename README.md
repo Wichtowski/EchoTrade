@@ -36,7 +36,13 @@ Automation starts disabled. Enabling it schedules:
 - Monday/Wednesday/Friday opportunity scans after the first trading hour.
 - Daily post-trade performance review after the US market close for filled paper trades.
 
-The exchange calendar handles holidays, early closes, and DST. Monitoring currently follows US sessions; holdings on other exchanges need per-exchange schedules in a future change. Notifications use the existing Discord webhook settings. Identical consecutive hourly warnings are suppressed. A crash after Discord accepts a message but before the delivery commit may still duplicate that message.
+The exchange calendar handles holidays, early closes, and DST. Each personal
+position carries an exchange identifier (default `XNYS` for migration
+compatibility); supported exchanges receive their own hourly/daily schedule
+period. US-only weekly scans and trade-review jobs remain on the XNYS close.
+Notifications use the existing Discord webhook settings. Identical consecutive
+hourly warnings are suppressed. A crash after Discord accepts a message but
+before the delivery commit may still duplicate that message.
 
 The queue also detects jobs that remain running beyond
 `ECHO_AUTOMATION_STUCK_SECONDS` (600 seconds by default). Stalled jobs and jobs

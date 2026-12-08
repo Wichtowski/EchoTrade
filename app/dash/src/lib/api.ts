@@ -7,6 +7,7 @@ export const API_BASE_URL = configuredApiBaseUrl || "http://localhost:8000";
 
 export const CURRENCIES = ["PLN", "USD", "EUR", "GBP"] as const;
 export const BROKERS = ["XTB", "Revolut"] as const;
+export const EXCHANGES = ["XNYS", "XLON", "XETR", "XPAR", "XHKG", "XJPX", "XASX", "XTSE"] as const;
 export const BROWSER_CAPTURE_PROVIDERS = ["cnbc"] as const;
 export const SECTORS = [
   "semis",
@@ -27,6 +28,7 @@ export const SECTORS = [
 
 export type Currency = (typeof CURRENCIES)[number];
 export type Broker = (typeof BROKERS)[number];
+export type Exchange = (typeof EXCHANGES)[number];
 export type BrowserCaptureProvider = (typeof BROWSER_CAPTURE_PROVIDERS)[number];
 export type Sector = (typeof SECTORS)[number];
 export type UserRole = "owner" | "invited_viewer";
@@ -102,6 +104,7 @@ export type Position = {
   average_price: number;
   broker: Broker;
   currency: Currency;
+  exchange: Exchange;
   sector: Sector | null;
   thesis: string | null;
   opened_at: string | null;

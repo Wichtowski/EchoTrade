@@ -71,6 +71,17 @@ class Broker(StrEnum):
     REVOLUT = "Revolut"
 
 
+class Exchange(StrEnum):
+    XNYS = "XNYS"
+    XLON = "XLON"
+    XETR = "XETR"
+    XPAR = "XPAR"
+    XHKG = "XHKG"
+    XJPX = "XJPX"
+    XASX = "XASX"
+    XTSE = "XTSE"
+
+
 class BrowserCaptureProvider(StrEnum):
     CNBC = "cnbc"
 
@@ -114,6 +125,7 @@ class PositionCreate(BaseModel):
     average_price: float
     broker: Broker
     currency: Currency = Currency.PLN
+    exchange: Exchange = Exchange.XNYS
     sector: Sector | None = None
     thesis: str | None = None
     opened_at: datetime | None = None
@@ -173,6 +185,7 @@ class PositionUpdate(BaseModel):
     quantity: float | None = None
     average_price: float | None = None
     broker: Broker | None = None
+    exchange: Exchange | None = None
     sector: Sector | None = None
     thesis: str | None = None
     opened_at: datetime | None = None
@@ -186,6 +199,7 @@ class PositionOut(BaseModel):
     average_price: float
     broker: Broker
     currency: Currency
+    exchange: Exchange
     sector: Sector | None
     thesis: str | None
     opened_at: datetime | None

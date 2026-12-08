@@ -33,6 +33,7 @@ async def run_startup_repairs() -> None:
     statements = [
         "ALTER TABLE positions ADD COLUMN IF NOT EXISTS opened_at TIMESTAMP",
         "ALTER TABLE positions ADD COLUMN IF NOT EXISTS broker TEXT NOT NULL DEFAULT 'XTB'",
+        "ALTER TABLE positions ADD COLUMN IF NOT EXISTS exchange TEXT NOT NULL DEFAULT 'XNYS'",
         "ALTER TABLE positions ADD COLUMN IF NOT EXISTS user_id UUID",
         "ALTER TABLE manual_trades ADD COLUMN IF NOT EXISTS broker TEXT NOT NULL DEFAULT 'XTB'",
         "ALTER TABLE manual_trades ADD COLUMN IF NOT EXISTS user_id UUID",
