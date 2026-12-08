@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -18,7 +18,15 @@ from core.services.trading import (
     execute_approved_paper_trade,
 )
 from fastapi import HTTPException
-from libdb.models import Base, ExecutedTrade, MarketQuote, PaperAccount, PostTradeReview, User
+from libdb.models import (
+    AutomationRun,
+    Base,
+    ExecutedTrade,
+    MarketQuote,
+    PaperAccount,
+    PostTradeReview,
+    User,
+)
 from libshared.config import settings
 from libshared.schemas import MarketHistoryBarOut, TradeProposalCreate
 from sqlalchemy import func, select, text
@@ -462,6 +470,65 @@ async def test_scheduled_trade_review_job_does_not_invoke_ai(database, monkeypat
         assert completed.status == "completed"
         assert completed.payload == {"reviewed_trade_count": 2}
     assert calls == 1
+
+
+async def test_stalled_job_is_marked_failed_with_deduped_incident(database, monkeypatch):
+    factory, user_id = database
+    posted: list[dict] = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, _url, **kwargs):
+            posted.append(kwargs)
+            return FakeResponse()
+
+    monkeypatch.setattr(jobs.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(settings, "discord_webhook_alerts", "https://example.test/hook")
+    monkeypatch.setattr(settings, "discord_webhook_risk", "")
+    monkeypatch.setattr(settings, "discord_webhook_override", "")
+    monkeypatch.setattr(settings, "automation_stuck_seconds", 600)
+    now = datetime(2026, 10, 13, 16, 0, tzinfo=UTC)
+
+    async with factory() as session:
+        job = AutomationRun(
+            user_id=user_id,
+            kind="commentary",
+            period="stalled-test",
+            status="running",
+            attempts=1,
+            updated_at=now.replace(tzinfo=None) - timedelta(seconds=601),
+            available_at=now.replace(tzinfo=None),
+        )
+        session.add(job)
+        await session.commit()
+        job_id = job.id
+
+    async with factory() as session:
+        result = await jobs.reconcile_job_incidents(session, now=now)
+        assert result == 2
+        failed = await session.get(AutomationRun, job_id)
+        assert failed.status == "failed"
+        assert failed.notification_sent is True
+        assert failed.payload["incident"]["kind"] == "stuck"
+
+    async with factory() as session:
+        assert len(posted) == 1
+        assert await jobs.reconcile_job_incidents(session, now=now) == 0
+        failed = await session.get(AutomationRun, job_id)
+        assert failed.status == "failed"
+        assert failed.notification_sent is True
 
 
 def test_calendar_holidays_early_close_and_dst():

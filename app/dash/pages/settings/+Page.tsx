@@ -199,6 +199,13 @@ export default function Page() {
               </h3>
               <span className="pill">{run.status}</span>
             </div>
+            {run.status === "failed" && (
+              <p className="panel-copy">
+                {run.attempts} attempt{run.attempts === 1 ? "" : "s"} · updated{" "}
+                {formatDateTime(run.updated_at)} · incident alert{" "}
+                {run.notification_sent ? "delivered" : "pending"}
+              </p>
+            )}
             {run.error && <p className="status error">{run.error}</p>}
             {run.payload?.model && (
               <p className="panel-copy">{run.payload.model}</p>

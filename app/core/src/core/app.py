@@ -138,6 +138,19 @@ async def readiness(session: AsyncSession = Depends(get_session)) -> dict[str, o
             .select_from(AutomationRun)
             .where(AutomationRun.status == "running")
         )
+        failed = await session.scalar(
+            select(func.count())
+            .select_from(AutomationRun)
+            .where(AutomationRun.status == "failed")
+        )
+        unsent = await session.scalar(
+            select(func.count())
+            .select_from(AutomationRun)
+            .where(
+                AutomationRun.status == "failed",
+                AutomationRun.notification_sent.is_(False),
+            )
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -146,6 +159,11 @@ async def readiness(session: AsyncSession = Depends(get_session)) -> dict[str, o
     return {
         "status": "ready",
         "database": "connected",
-        "jobs": {"queued": queued or 0, "running": running or 0},
+        "jobs": {
+            "queued": queued or 0,
+            "running": running or 0,
+            "failed": failed or 0,
+            "failed_alerts_pending": unsent or 0,
+        },
         "version": settings.app_version,
     }
