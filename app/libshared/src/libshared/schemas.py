@@ -733,7 +733,10 @@ class AutomationRunOut(BaseModel):
     payload: dict[str, Any] | None
     error: str | None
     notification_sent: bool
+    attempts: int
+    available_at: datetime
     created_at: datetime
+    updated_at: datetime
 
     model_config = {"from_attributes": True}
 

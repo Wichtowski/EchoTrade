@@ -38,6 +38,12 @@ Automation starts disabled. Enabling it schedules:
 
 The exchange calendar handles holidays, early closes, and DST. Monitoring currently follows US sessions; holdings on other exchanges need per-exchange schedules in a future change. Notifications use the existing Discord webhook settings. Identical consecutive hourly warnings are suppressed. A crash after Discord accepts a message but before the delivery commit may still duplicate that message.
 
+The queue also detects jobs that remain running beyond
+`ECHO_AUTOMATION_STUCK_SECONDS` (600 seconds by default). Stalled jobs and jobs
+that exhaust retries become failed incidents and send one sanitized Discord alert
+to the alert/risk/override webhook. Notification delivery is retried separately
+from the failed job, and incident state appears in job history and `/health/ready`.
+
 Scheduled scans generate proposals only when their separate preference is enabled and the paper account is active. AI refusals, errors, and no-trade decisions remain visible in job history. AI does not execute trades.
 
 Post-trade reviews use daily Yahoo closes at the first available session after 1, 7, and 30 calendar days. Assessments are directional paper-trade outcomes; they never change a position or trigger an order.

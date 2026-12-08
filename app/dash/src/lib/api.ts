@@ -419,7 +419,11 @@ export type AutomationRun = {
   status: string;
   payload: { warnings?: string[]; commentary?: string; reason?: string; model?: string; proposal_id?: string; sources?: Array<{ title: string; url: string }> } | null;
   error: string | null;
+  notification_sent: boolean;
+  attempts: number;
+  available_at: string;
   created_at: string;
+  updated_at: string;
 };
 
 export type PaperTrade = { id: string; ticker: string; action: "BUY" | "SELL"; quantity: number; price: number; executed_at: string };

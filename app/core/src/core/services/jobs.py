@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -450,6 +451,108 @@ async def deliver_notification(session: AsyncSession, job: AutomationRun) -> Non
     await session.commit()
 
 
+def sanitize_incident_error(error: str | None) -> str:
+    if not error:
+        return "No safe error summary available"
+    summary = re.sub(r"https?://\S+", "[URL]", error)
+    summary = re.sub(
+        r"(?i)\b(?:api[_-]?key|token|secret|password|authorization)\b[=:]\s*\S+",
+        lambda match: f"{match.group(0).split('=', 1)[0] if '=' in match.group(0) else match.group(0).split(':', 1)[0]}=[REDACTED]",
+        summary,
+    )
+    summary = re.sub(r"\s+", " ", summary).strip()
+    return summary[:240]
+
+
+async def reconcile_job_incidents(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    now = now or datetime.now(UTC)
+    cutoff = (
+        now - timedelta(seconds=max(30, settings.automation_stuck_seconds))
+    ).replace(tzinfo=None)
+
+    stuck = list(
+        (
+            await session.scalars(
+                select(AutomationRun).where(
+                    AutomationRun.status == "running",
+                    AutomationRun.updated_at <= cutoff,
+                )
+            )
+        ).all()
+    )
+    for job in stuck:
+        job.status = "failed"
+        job.error = (
+            f"Job stalled for more than {settings.automation_stuck_seconds} seconds"
+        )
+        job.notification_sent = False
+        job.updated_at = now.replace(tzinfo=None)
+        job.available_at = now.replace(tzinfo=None)
+        job.payload = {
+            **(job.payload or {}),
+            "incident": {
+                "kind": "stuck",
+                "threshold_seconds": settings.automation_stuck_seconds,
+            },
+        }
+    await session.commit()
+
+    incidents = list(
+        (
+            await session.scalars(
+                select(AutomationRun)
+                .where(
+                    AutomationRun.status == "failed",
+                    AutomationRun.notification_sent.is_(False),
+                    AutomationRun.available_at <= now.replace(tzinfo=None),
+                )
+                .order_by(AutomationRun.updated_at.asc())
+                .limit(20)
+            )
+        ).all()
+    )
+    webhook = (
+        settings.discord_webhook_alerts
+        or settings.discord_webhook_risk
+        or settings.discord_webhook_override
+    )
+    if not webhook:
+        return len(stuck)
+
+    sent = 0
+    async with httpx.AsyncClient(timeout=15) as client:
+        for job in incidents:
+            incident = (job.payload or {}).get("incident") or {}
+            kind = incident.get("kind", "failure")
+            message = (
+                "EchoTrade automation incident\n"
+                f"kind={kind} job={job.kind} attempts={job.attempts}\n"
+                f"error={sanitize_incident_error(job.error)}"
+            )
+            try:
+                response = await client.post(
+                    webhook,
+                    json={
+                        "content": message[:1900],
+                        "allowed_mentions": {"parse": []},
+                    },
+                )
+                response.raise_for_status()
+            except (httpx.HTTPError, httpx.HTTPStatusError):
+                job.available_at = (
+                    now + timedelta(seconds=30 * max(1, job.attempts))
+                ).replace(tzinfo=None)
+                continue
+            job.notification_sent = True
+            sent += 1
+    await session.commit()
+    return len(stuck) + sent
+
+
 def movement_warnings(previous: dict, current: dict) -> list[str]:
     warnings = []
     for ticker, quote in current.items():
@@ -490,6 +593,7 @@ async def background_loop() -> None:
                     while True:
                         await schedule_due(datetime.now(UTC))
                         async with async_session() as session:
+                            await reconcile_job_incidents(session)
                             job = await session.scalar(
                                 select(AutomationRun)
                                 .where(
@@ -531,6 +635,12 @@ async def background_loop() -> None:
                                 failed.status = (
                                     "queued" if retryable and failed.attempts < 3 else "failed"
                                 )
+                                if failed.status == "failed":
+                                    failed.notification_sent = False
+                                    failed.payload = {
+                                        **(failed.payload or {}),
+                                        "incident": {"kind": "failure"},
+                                    }
                                 failed.error = (
                                     str(exc.detail)
                                     if isinstance(exc, HTTPException)

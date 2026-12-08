@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from core.app import readiness
+from core.services.jobs import sanitize_incident_error
 from core.services.market_data import (
     _build_yahoo_history_bars_from_payload,
     fetch_yahoo_news,
@@ -176,7 +177,7 @@ def test_trade_review_assessment_is_directional(action, price, assessment, was_g
 
 class ReadySession:
     def __init__(self) -> None:
-        self.values = [3, 2]
+        self.values = [3, 2, 1, 1]
 
     async def execute(self, _statement):
         return object()
@@ -200,6 +201,8 @@ async def test_readiness_reports_database_and_job_counts() -> None:
     assert result["database"] == "connected"
     assert result["jobs"]["queued"] == 3
     assert result["jobs"]["running"] == 2
+    assert result["jobs"]["failed"] == 1
+    assert result["jobs"]["failed_alerts_pending"] == 1
 
 
 @pytest.mark.asyncio
@@ -208,3 +211,13 @@ async def test_readiness_returns_503_when_database_is_unavailable() -> None:
         await readiness(FailingSession())
 
     assert exc.value.status_code == 503
+
+
+def test_sanitize_incident_error_redacts_urls_and_secrets() -> None:
+    error = "request failed https://example.com token=top-secret password: hunter2"
+
+    summary = sanitize_incident_error(error)
+
+    assert "https://" not in summary
+    assert "top-secret" not in summary
+    assert "hunter2" not in summary

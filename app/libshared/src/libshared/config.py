@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     ai_max_output_tokens: int = 4000
     background_jobs_enabled: bool = True
+    automation_stuck_seconds: int = 600
 
     # --- frontend / api ---
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

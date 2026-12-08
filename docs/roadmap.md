@@ -13,13 +13,15 @@ shippable issues.
 3. **Post-trade reviews (#3):** paper-fill performance is recorded at 1, 7, and
    30 days, exposed in the Reviews page, and scheduled daily when automation is
    enabled.
+4. **Automation incidents (#8):** stalled jobs become failed incidents and receive
+   sanitized, deduplicated Discord delivery; readiness reports failed/pending
+   incident counts.
 
 ## Next autonomous improvements
 
 1. Add exchange-aware monitoring schedules once positions carry an explicit
    exchange/market identifier.
 2. Replace startup schema repairs with reviewed Alembic migrations.
-3. Add operator alerts for permanently failed or repeatedly delayed jobs.
 
 Autonomous behavior remains opt-in and review-only: it does not approve or
 execute trades.
